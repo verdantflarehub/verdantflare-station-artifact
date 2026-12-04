@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/verdantflarehub/verdantflare-station-artifact/internal/artifact"
@@ -22,6 +23,7 @@ const maxJSON = 4 << 20
 type Server struct {
 	service *artifact.Service
 	token   [32]byte
+	callers []compiledScopedCaller
 	mux     *http.ServeMux
 	uploads *http.ServeMux
 }
@@ -60,8 +62,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	p := principal(r)
-	actual := sha256.Sum256([]byte(oneHeader(r, "Authorization")))
-	if subtle.ConstantTimeCompare(actual[:], s.token[:]) != 1 || !p.Valid() {
+	authHeader := oneHeader(r, "Authorization")
+	actual := sha256.Sum256([]byte(authHeader))
+	primaryOK := subtle.ConstantTimeCompare(actual[:], s.token[:]) == 1
+	if !p.Valid() || (!primaryOK && !s.authorizeScopedCaller(authHeader, r.Method, r.URL.Path, time.Now().UTC())) {
 		failure(w, r, artifact.ErrForbidden)
 		return
 	}

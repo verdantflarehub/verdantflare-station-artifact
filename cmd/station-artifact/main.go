@@ -88,6 +88,13 @@ func run(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	if wmCaller, callerErr := httpapi.ParseWorldMCPCallerFromEnv(os.Getenv, token, time.Now().UTC()); callerErr != nil {
+		return callerErr
+	} else if wmCaller != nil {
+		if err := handler.WithScopedCallers(token, []httpapi.ScopedCaller{*wmCaller}); err != nil {
+			return err
+		}
+	}
 	addr := os.Getenv("ARTIFACT_LISTEN_ADDR")
 	if addr == "" {
 		addr = "127.0.0.1:8094"
