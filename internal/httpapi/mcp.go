@@ -70,6 +70,8 @@ func (s *Server) mcp(w http.ResponseWriter, r *http.Request) {
 		}
 		var value any
 		switch name {
+		case "artifact.import":
+			value, err = s.importMCP(r.Context(), principal(r), oneHeader(r, "X-Project-Id"), args)
 		case "artifact.write":
 			value, err = s.writeMCP(r.Context(), principal(r), args)
 		case "artifact.read":

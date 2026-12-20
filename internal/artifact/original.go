@@ -21,7 +21,7 @@ func (s *Service) PrepareOriginal(ctx context.Context, p Principal, r OriginalRe
 	if u.Source.Kind != "task_output" || u.ArtifactID != "" || u.Size <= 0 || !generationKey.MatchString(u.Source.RunID) || !generationKey.MatchString(r.OutputID) {
 		return Upload{}, ErrInvalid
 	}
-	return s.prepare(ctx, p, u, r.OutputID)
+	return s.prepare(ctx, p, u, r.OutputID, r)
 }
 
 // originalUpload serializes the business key separately from the transport

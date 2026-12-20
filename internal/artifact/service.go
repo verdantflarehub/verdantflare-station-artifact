@@ -66,18 +66,25 @@ func scanUpload(row pgx.Row) (Upload, error) {
 }
 
 func (s *Service) Prepare(ctx context.Context, p Principal, r PrepareRequest) (Upload, error) {
-	return s.prepare(ctx, p, r, "")
+	return s.prepare(ctx, p, r, "", r)
 }
-func (s *Service) prepare(ctx context.Context, p Principal, r PrepareRequest, output string) (Upload, error) {
+
+// PrepareImport separates checked imports from ordinary uploads using the same write ID.
+func (s *Service) PrepareImport(ctx context.Context, p Principal, r PrepareRequest) (Upload, error) {
+	if r.Source.Kind != "user_import" || !ValidID(r.Source.ProjectID) || r.ArtifactID != "" {
+		return Upload{}, ErrInvalid
+	}
+	return s.prepare(ctx, p, r, "", struct {
+		Import PrepareRequest `json:"import"`
+	}{r})
+}
+
+func (s *Service) prepare(ctx context.Context, p Principal, r PrepareRequest, output string, request any) (Upload, error) {
 	if !p.Valid() {
 		return Upload{}, ErrForbidden
 	}
 	if !r.Valid(s.maxSize) {
 		return Upload{}, ErrInvalid
-	}
-	var request any = r
-	if output != "" {
-		request = OriginalRequest{Upload: r, OutputID: output}
 	}
 	digest, err := fingerprint(request)
 	if err != nil {

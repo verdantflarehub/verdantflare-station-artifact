@@ -21,11 +21,12 @@ import (
 const maxJSON = 4 << 20
 
 type Server struct {
-	service *artifact.Service
-	token   [32]byte
-	callers []compiledScopedCaller
-	mux     *http.ServeMux
-	uploads *http.ServeMux
+	importTransport http.RoundTripper
+	service         *artifact.Service
+	token           [32]byte
+	callers         []compiledScopedCaller
+	mux             *http.ServeMux
+	uploads         *http.ServeMux
 }
 
 func New(service *artifact.Service, token string) (*Server, error) {
