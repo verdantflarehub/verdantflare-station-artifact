@@ -66,13 +66,20 @@ func scanUpload(row pgx.Row) (Upload, error) {
 }
 
 func (s *Service) Prepare(ctx context.Context, p Principal, r PrepareRequest) (Upload, error) {
+	return s.prepare(ctx, p, r, "")
+}
+func (s *Service) prepare(ctx context.Context, p Principal, r PrepareRequest, output string) (Upload, error) {
 	if !p.Valid() {
 		return Upload{}, ErrForbidden
 	}
 	if !r.Valid(s.maxSize) {
 		return Upload{}, ErrInvalid
 	}
-	digest, err := fingerprint(r)
+	var request any = r
+	if output != "" {
+		request = OriginalRequest{Upload: r, OutputID: output}
+	}
+	digest, err := fingerprint(request)
 	if err != nil {
 		return Upload{}, err
 	}
@@ -93,6 +100,15 @@ func (s *Service) Prepare(ctx context.Context, p Principal, r PrepareRequest) (U
 	}
 	if !errors.Is(err, ErrNotFound) {
 		return Upload{}, err
+	}
+	if output != "" {
+		prior, e := originalUpload(ctx, tx, p, r, output)
+		if e == nil {
+			return prior, tx.Commit(ctx)
+		}
+		if !errors.Is(e, ErrNotFound) {
+			return Upload{}, e
+		}
 	}
 	artifactID := r.ArtifactID
 	if artifactID == "" {
@@ -140,6 +156,12 @@ func (s *Service) Prepare(ctx context.Context, p Principal, r PrepareRequest) (U
 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING `+uploadColumns, ids[0], p.OrganizationID, p.SubjectID, r.WriteID, digest, artifactID, ids[1], versionNo, ids[2], source, r.SHA256, r.Size, r.MIME))
 	if err != nil {
 		return Upload{}, err
+	}
+	if output != "" {
+		_, err = tx.Exec(ctx, `INSERT INTO station.artifact_generation_originals(organization_id,service_id,order_id,output_id,version_id) VALUES($1,$2,$3,$4,$5)`, p.OrganizationID, r.Source.ServiceID, r.Source.RunID, output, u.VersionID)
+		if err != nil {
+			return Upload{}, err
+		}
 	}
 	if err = audit(ctx, tx, p, "upload.prepare", u.UploadID); err != nil {
 		return Upload{}, err

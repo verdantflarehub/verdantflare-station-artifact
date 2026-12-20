@@ -55,7 +55,7 @@ CREATE TABLE station.artifact_schema_migrations(version integer PRIMARY KEY, nam
 	if err = db.QueryRow(ctx, "SELECT checksum FROM station.artifact_schema_migrations WHERE version=1").Scan(&saved); err != nil || saved != hex.EncodeToString(checksum[:]) {
 		t.Fatal("initial history changed", err)
 	}
-	if err = db.QueryRow(ctx, "SELECT count(*) FROM station.artifact_schema_migrations").Scan(&count); err != nil || count != 3 {
+	if err = db.QueryRow(ctx, "SELECT count(*) FROM station.artifact_schema_migrations").Scan(&count); err != nil || count != Version {
 		t.Fatal("migration replay duplicated history", err)
 	}
 	var currentStore string

@@ -35,6 +35,7 @@ func New(service *artifact.Service, token string) (*Server, error) {
 	s := &Server{service: service, token: sha256.Sum256([]byte("Bearer " + token)), mux: http.NewServeMux(), uploads: http.NewServeMux()}
 	s.mux.HandleFunc("/mcp", s.mcp)
 	s.mux.HandleFunc("POST /v2/artifacts/uploads", s.prepare)
+	s.mux.HandleFunc("POST /v2/artifacts/generation-originals", s.prepareOriginal)
 	s.uploads.HandleFunc("GET /v2/artifacts/uploads/{upload}", s.upload)
 	s.uploads.HandleFunc("PUT /v2/artifacts/uploads/{upload}/content", s.put)
 	s.uploads.HandleFunc("POST /v2/artifacts/uploads/{upload}/commit", s.commit)
@@ -146,6 +147,14 @@ func result(w http.ResponseWriter, r *http.Request, value any, err error) {
 		return
 	}
 	output(w, http.StatusOK, value)
+}
+func (s *Server) prepareOriginal(w http.ResponseWriter, r *http.Request) {
+	var req artifact.OriginalRequest
+	if !decode(w, r, &req) {
+		return
+	}
+	u, err := s.service.PrepareOriginal(r.Context(), principal(r), req)
+	result(w, r, u, err)
 }
 func (s *Server) prepare(w http.ResponseWriter, r *http.Request) {
 	var req artifact.PrepareRequest

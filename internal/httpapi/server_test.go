@@ -181,3 +181,65 @@ func TestHTTPPersistentContentAndDirectDelete(t *testing.T) {
 }
 
 func strconvSize(n int64) string { b, _ := json.Marshal(n); return string(b) }
+
+// The ordinary user write tool cannot reserve a protected version. Only
+// authenticated service uploads can use the generation endpoint.
+func TestGenerationOriginalHTTP(t *testing.T) {
+	ctx := t.Context()
+	db := testdb.New(t)
+	store := id()
+	if err := migrations.Apply(ctx, db, store); err != nil {
+		t.Fatal(err)
+	}
+	blobs, err := storage.NewLocal(t.TempDir(), 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer blobs.Close()
+	service, err := artifact.New(ctx, db, blobs, store, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := strings.Repeat("p", 32)
+	server, err := New(service, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	org, subject := id(), id()
+	request := func(method, path string, body []byte, status int) []byte {
+		t.Helper()
+		req := httptest.NewRequest(method, path, bytes.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("X-Organization-Id", org)
+		req.Header.Set("X-User-Id", subject)
+		req.Header.Set("X-Request-Id", id())
+		req.Header.Set("Content-Type", "application/json")
+		if method == "PUT" {
+			req.Header.Set("Content-Type", "application/octet-stream")
+		}
+		response := httptest.NewRecorder()
+		server.ServeHTTP(response, req)
+		if response.Code != status {
+			t.Fatalf("%s %s: got %d want %d: %s", method, path, response.Code, status, response.Body)
+		}
+		return response.Body.Bytes()
+	}
+	data := []byte("original")
+	digest := sha256.Sum256(data)
+	source := artifact.Source{Kind: "task_output", RunID: "order_1", ServiceID: "video", ProjectID: id()}
+	prepare := artifact.OriginalRequest{OutputID: "clip", Upload: artifact.PrepareRequest{
+		WriteID: id(), Source: source, SHA256: hex.EncodeToString(digest[:]), Size: int64(len(data)), MIME: "video/mp4"}}
+	body, _ := json.Marshal(prepare)
+	var upload artifact.Upload
+	if err = json.Unmarshal(request("POST", "/v2/artifacts/generation-originals", body, 200), &upload); err != nil {
+		t.Fatal(err)
+	}
+	request("PUT", upload.ContentPath, data, 200)
+	var version artifact.Version
+	if err = json.Unmarshal(request("POST", "/v2/artifacts/uploads/"+upload.UploadID+"/commit", nil, 200), &version); err != nil {
+		t.Fatal(err)
+	}
+	if version.StoreID != store || version.ArtifactID != upload.ArtifactID || version.VersionID != upload.VersionID || version.SHA256 != prepare.Upload.SHA256 {
+		t.Fatal("unfixed original")
+	}
+}
