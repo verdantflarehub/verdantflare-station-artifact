@@ -242,4 +242,35 @@ func TestGenerationOriginalHTTP(t *testing.T) {
 	if version.StoreID != store || version.ArtifactID != upload.ArtifactID || version.VersionID != upload.VersionID || version.SHA256 != prepare.Upload.SHA256 {
 		t.Fatal("unfixed original")
 	}
+	path := "/v2/artifacts/" + version.VersionID
+	deletion, _ := json.Marshal(map[string]string{"store_id": store, "artifact_id": version.ArtifactID, "reason": "cleanup"})
+	savedOrg := org
+	org = id()
+	request("DELETE", path, deletion, 404)
+	org = savedOrg
+	if result := request("DELETE", path, deletion, 409); !bytes.Contains(result, []byte("CONTENT_RETAINED")) {
+		t.Fatal("missing retention reason")
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+		"params": map[string]any{"name": "artifact.delete", "arguments": map[string]any{"content_ref": version.ContentRef, "reason": "cleanup"}},
+	})
+	var response struct {
+		Result struct {
+			IsError bool `json:"isError"`
+			Content struct {
+				Code string `json:"code"`
+			} `json:"structuredContent"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(request("POST", "/mcp", payload, 200), &response); err != nil || !response.Result.IsError || response.Result.Content.Code != "CONTENT_RETAINED" {
+		t.Fatal("unprotected MCP result", response, err)
+	}
+	q := "?store_id=" + store + "&artifact_id=" + version.ArtifactID
+	access := "&project_id=" + source.ProjectID + "&project_revision_id=" + id()
+	for _, scope := range []string{"", access} {
+		if !bytes.Equal(request("GET", path+"/content"+q+scope, nil, 200), data) {
+			t.Fatal("retained content changed")
+		}
+	}
 }

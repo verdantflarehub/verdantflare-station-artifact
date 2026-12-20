@@ -460,12 +460,18 @@ func (s *Service) Delete(ctx context.Context, p Principal, ref ContentRef, reaso
 		return err
 	}
 	var objectID string
-	err = tx.QueryRow(ctx, "SELECT object_id::text FROM station.artifact_versions WHERE organization_id=$1 AND artifact_id=$2 AND version_id=$3 FOR UPDATE", p.OrganizationID, ref.ArtifactID, v.VersionID).Scan(&objectID)
+	var protected bool
+	err = tx.QueryRow(ctx, `SELECT v.object_id::text, EXISTS (
+ SELECT 1 FROM station.artifact_generation_originals o WHERE o.version_id=v.version_id
+ ) FROM station.artifact_versions v WHERE v.organization_id=$1 AND v.artifact_id=$2 AND v.version_id=$3 FOR UPDATE OF v`, p.OrganizationID, ref.ArtifactID, v.VersionID).Scan(&objectID, &protected)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrNotFound
 	}
 	if err != nil {
 		return err
+	}
+	if protected {
+		return ErrRetained
 	}
 	if _, err = tx.Exec(ctx, "DELETE FROM station.artifact_legacy_refs WHERE organization_id=$1 AND version_id=$2", p.OrganizationID, v.VersionID); err != nil {
 		return err

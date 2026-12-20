@@ -679,7 +679,7 @@
   },
   {
     "name": "artifact.delete",
-    "description": "Delete one fixed content version using the existing direct storage deletion.",
+    "description": "Delete one fixed content version. Protected generation originals return CONTENT_RETAINED and remain readable with authorization.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "title": "ArtifactDeleteToolRequest",
