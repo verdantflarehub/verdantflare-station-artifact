@@ -566,6 +566,64 @@
               "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
             }
           }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "project_id",
+            "mode",
+            "write_id",
+            "sha256",
+            "size",
+            "mime"
+          ],
+          "properties": {
+            "project_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "mode": {
+              "const": "prepare_media"
+            },
+            "write_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "sha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "size": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "mime": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "project_id",
+            "mode",
+            "upload_id"
+          ],
+          "properties": {
+            "project_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "mode": {
+              "const": "commit_media"
+            },
+            "upload_id": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
         }
       ]
     }
@@ -578,11 +636,22 @@
       "title": "ArtifactReadRequest",
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "mode",
-        "content_ref"
+      "required": ["mode"],
+      "oneOf": [
+        {
+          "required": ["content_ref"],
+          "not": {"anyOf": [{"required": ["artifact_id"]}, {"required": ["project_id"]}, {"required": ["revision_id"]}]}
+        },
+        {
+          "required": ["artifact_id", "project_id", "revision_id"],
+          "properties": {"mode": {"enum": ["metadata", "download"]}},
+          "not": {"anyOf": [{"required": ["content_ref"]}, {"required": ["access"]}]}
+        }
       ],
       "properties": {
+        "artifact_id": {"type": "string", "pattern": "^vfa1_[a-f0-9-]{36}$"},
+        "project_id": {"type": "string", "format": "uuid"},
+        "revision_id": {"type": "string", "format": "uuid"},
         "mode": {
           "enum": [
             "metadata",
@@ -822,6 +891,56 @@
                 "audio/ogg",
                 "audio/flac"
               ]
+            }
+          }
+        }
+      ]
+    }
+  },
+  {
+    "name": "artifact.lookup",
+    "description": "Resolve a fixed media ID or check SHA-256 and size within an authorized project before uploading. Never upload on error or ambiguity.",
+    "inputSchema": {
+      "type": "object",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "project_id",
+            "artifact_id"
+          ],
+          "properties": {
+            "project_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "artifact_id": {
+              "type": "string",
+              "pattern": "^vfa1_[a-f0-9-]{36}$"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "project_id",
+            "sha256",
+            "size"
+          ],
+          "properties": {
+            "project_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "sha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "size": {
+              "type": "integer",
+              "minimum": 1
             }
           }
         }

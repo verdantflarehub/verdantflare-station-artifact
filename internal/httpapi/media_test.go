@@ -1,0 +1,139 @@
+package httpapi
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/verdantflarehub/verdantflare-station-artifact/internal/artifact"
+	"github.com/verdantflarehub/verdantflare-station-artifact/internal/storage"
+	"github.com/verdantflarehub/verdantflare-station-artifact/internal/testdb"
+	"github.com/verdantflarehub/verdantflare-station-artifact/migrations"
+)
+
+func TestMediaMCPRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	db := testdb.New(t)
+	store, org, user, project := id(), id(), id(), id()
+	if err := migrations.Apply(ctx, db, store); err != nil {
+		t.Fatal(err)
+	}
+	blobs, err := storage.NewLocal(t.TempDir(), 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer blobs.Close()
+	svc, err := artifact.New(ctx, db, blobs, store, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := strings.Repeat("m", 32)
+	server, err := New(svc, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := func(method, path, body, scope string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		r.Header.Set("Authorization", "Bearer "+token)
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("X-User-Id", user)
+		r.Header.Set("X-Organization-Id", org)
+		r.Header.Set("X-Project-Id", scope)
+		r.Header.Set("X-Request-Id", id())
+		w := httptest.NewRecorder()
+		server.ServeHTTP(w, r)
+		return w
+	}
+	type obj = map[string]any
+	call := func(name string, args obj, scope string, fail bool) obj {
+		t.Helper()
+		data, _ := json.Marshal(obj{"jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": obj{"name": name, "arguments": args}})
+		w := request("POST", "/mcp", string(data), scope)
+		var resp struct {
+			Result struct {
+				StructuredContent obj
+				IsError           bool
+			}
+		}
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &resp) != nil || resp.Result.StructuredContent == nil || resp.Result.IsError != fail {
+			t.Fatal(w.Code, w.Body)
+		}
+		return resp.Result.StructuredContent
+	}
+	tools := request("POST", "/mcp", `{"jsonrpc":"2.0","id":10,"method":"tools/list"}`, project)
+	for _, name := range []string{"artifact.lookup", "prepare_media", "commit_media"} {
+		if !strings.Contains(tools.Body.String(), name) {
+			t.Fatal(name)
+		}
+	}
+	body := "sample original"
+	hash := sha256.Sum256([]byte(body))
+	sha := hex.EncodeToString(hash[:])
+	args := obj{"project_id": project, "sha256": sha, "size": len(body)}
+	if call("artifact.lookup", args, project, false)["status"] != "miss" {
+		t.Fatal("expected miss")
+	}
+	call("artifact.lookup", args, id(), true)
+	call("artifact.lookup", obj{"project_id": project, "artifact_id": id()}, project, true)
+	prepare := obj{"project_id": project, "mode": "prepare_media", "write_id": id(), "mime": "image/png", "sha256": sha, "size": len(body)}
+	upload := call("artifact.write", prepare, project, false)
+	path, ok := upload["content_path"].(string)
+	if !ok || upload["status"] != "prepared" {
+		t.Fatal(upload)
+	}
+	put := request("PUT", path, body, project)
+	if put.Code != 200 {
+		t.Fatal(put.Code, put.Body)
+	}
+	commit := obj{"project_id": project, "mode": "commit_media", "upload_id": upload["upload_id"]}
+	call("artifact.write", commit, id(), true)
+	hit := call("artifact.write", commit, project, false)
+	global, ok := hit["artifact_id"].(string)
+	if !ok || !strings.HasPrefix(global, "vfa1_") {
+		t.Fatal(hit)
+	}
+	ref := obj{"project_id": project, "artifact_id": global}
+	for _, v := range []obj{hit, call("artifact.lookup", args, project, false), call("artifact.lookup", ref, project, false), call("artifact.write", commit, project, false), call("artifact.write", prepare, project, false)} {
+		if v["artifact_id"] != global || v["sha256"] != sha || len(v) != 5 {
+			t.Fatal(v)
+		}
+	}
+	read := obj{"artifact_id": global, "project_id": project, "revision_id": id(), "mode": "download"}
+	descriptor := call("artifact.read", read, project, false)
+	download, ok := descriptor["content_path"].(string)
+	if !ok || descriptor["artifact_id"] != global || descriptor["version_id"] != nil {
+		t.Fatal(descriptor)
+	}
+	file := request("GET", download, "", project)
+	if file.Code != 200 || file.Body.String() != body {
+		t.Fatal(file.Code)
+	}
+	read["content_ref"] = ref
+	call("artifact.read", read, project, true)
+	args["artifact_id"] = global
+	call("artifact.lookup", args, project, true)
+	other := id()
+	call("artifact.lookup", obj{"project_id": other, "artifact_id": global}, other, true)
+	for path, fields := range map[string]obj{"lookup": ref, "prepare": prepare} {
+		raw, _ := json.Marshal(fields)
+		w := request("POST", "/v2/artifacts/media/"+path, string(raw), project)
+		var result artifact.MediaResult
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.ArtifactID != global {
+			t.Fatal(w.Code, w.Body)
+		}
+		denied := request("POST", "/v2/artifacts/media/"+path, string(raw), id())
+		if denied.Code != 403 {
+			t.Fatal("wrong project accepted", path, denied.Code)
+		}
+	}
+	raw, _ := json.Marshal(ref)
+	w := request("POST", "/v2/artifacts/media/resolve", string(raw), project)
+	var version artifact.Version
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &version) != nil || !version.ContentRef.Valid() || version.MediaID() != global {
+		t.Fatal(w.Code, w.Body)
+	}
+}

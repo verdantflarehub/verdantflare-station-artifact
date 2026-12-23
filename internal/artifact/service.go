@@ -95,6 +95,15 @@ func (s *Service) prepare(ctx context.Context, p Principal, r PrepareRequest, ou
 		return Upload{}, err
 	}
 	defer rollback(tx)
+	u, err := s.prepareTx(ctx, tx, p, r, output, digest)
+	if err != nil {
+		return Upload{}, err
+	}
+	return u, tx.Commit(ctx)
+}
+
+func (s *Service) prepareTx(ctx context.Context, tx pgx.Tx, p Principal, r PrepareRequest, output, digest string) (Upload, error) {
+	var err error
 	if err = lockKey(ctx, tx, "upload:"+p.OrganizationID+":"+p.SubjectID+":"+r.WriteID); err != nil {
 		return Upload{}, err
 	}
@@ -103,7 +112,7 @@ func (s *Service) prepare(ctx context.Context, p Principal, r PrepareRequest, ou
 		if u.RequestHash != digest {
 			return Upload{}, ErrConflict
 		}
-		return u, tx.Commit(ctx)
+		return u, nil
 	}
 	if !errors.Is(err, ErrNotFound) {
 		return Upload{}, err
@@ -111,7 +120,7 @@ func (s *Service) prepare(ctx context.Context, p Principal, r PrepareRequest, ou
 	if output != "" {
 		prior, e := originalUpload(ctx, tx, p, r, output)
 		if e == nil {
-			return prior, tx.Commit(ctx)
+			return prior, nil
 		}
 		if !errors.Is(e, ErrNotFound) {
 			return Upload{}, e
@@ -173,7 +182,7 @@ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING `+uploadColumns, id
 	if err = audit(ctx, tx, p, "upload.prepare", u.UploadID); err != nil {
 		return Upload{}, err
 	}
-	return u, tx.Commit(ctx)
+	return u, nil
 }
 
 func (s *Service) Upload(ctx context.Context, p Principal, id string) (Upload, error) {
@@ -196,6 +205,9 @@ func (s *Service) Put(ctx context.Context, p Principal, id string, r io.Reader) 
 	}
 	defer rollback(tx)
 	if err = lockKey(ctx, tx, "object:"+u.ObjectID); err != nil {
+		return Upload{}, err
+	}
+	if err = checkClaim(ctx, tx, u.UploadID); err != nil {
 		return Upload{}, err
 	}
 	_, err = s.blobs.Put(ctx, storage.Object{ID: u.ObjectID, SHA256: u.SHA256, Size: u.Size}, r)
@@ -239,6 +251,15 @@ func (s *Service) Commit(ctx context.Context, p Principal, id string) (Version, 
 		}
 		return v, tx.Commit(ctx)
 	}
+	if u.Source.ProjectID != "" && media(u.MIME) && u.Size > 0 {
+		k := mediaKey{p.OrganizationID, p.SubjectID, u.Source.ProjectID, u.SHA256, u.Size}
+		if err = k.lock(ctx, tx); err != nil {
+			return Version{}, err
+		}
+	}
+	if err = checkClaim(ctx, tx, u.UploadID); err != nil {
+		return Version{}, err
+	}
 	if u.Source.Kind == "legacy_import" {
 		original := u.Source.Original
 		key := struct {
@@ -275,6 +296,9 @@ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, u.VersionID, u.ArtifactID, p.Organizati
 		}
 	}
 	if _, err = tx.Exec(ctx, "UPDATE station.artifact_uploads SET state='committed',committed_at=now() WHERE upload_id=$1", u.UploadID); err != nil {
+		return Version{}, err
+	}
+	if err = s.recordMedia(ctx, tx, p, u); err != nil {
 		return Version{}, err
 	}
 	if err = audit(ctx, tx, p, "upload.commit", u.VersionID); err != nil {

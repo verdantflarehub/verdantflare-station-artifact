@@ -72,10 +72,26 @@ func (s *Server) mcp(w http.ResponseWriter, r *http.Request) {
 		switch name {
 		case "artifact.import":
 			value, err = s.importMCP(r.Context(), principal(r), oneHeader(r, "X-Project-Id"), args)
+		case "artifact.lookup":
+			value, err = s.mediaCall(r, "lookup", args)
 		case "artifact.write":
-			value, err = s.writeMCP(r.Context(), principal(r), args)
+			var op struct {
+				Mode string `json:"mode"`
+			}
+			if json.Unmarshal(args, &op) == nil && (op.Mode == "prepare_media" || op.Mode == "commit_media") {
+				value, err = s.mediaCall(r, op.Mode, args)
+			} else {
+				value, err = s.writeMCP(r.Context(), principal(r), args)
+			}
 		case "artifact.read":
-			value, err = s.readMCP(r.Context(), principal(r), args)
+			var fields map[string]json.RawMessage
+			if json.Unmarshal(args, &fields) != nil {
+				err = artifact.ErrInvalid
+			} else if _, ok := fields["artifact_id"]; ok {
+				value, err = s.mediaCall(r, "read", args)
+			} else {
+				value, err = s.readMCP(r.Context(), principal(r), args)
+			}
 		case "artifact.delete":
 			value, err = s.deleteMCP(r.Context(), principal(r), args)
 		default:
