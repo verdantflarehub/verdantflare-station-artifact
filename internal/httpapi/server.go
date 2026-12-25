@@ -221,11 +221,31 @@ func query(r *http.Request) (artifact.ContentRef, artifact.Access, error) {
 	}
 	return ref, a, nil
 }
+
+// A delegated project header pins the source for the media protocol.
+// Without this header, legacy ContentRef access may name a different project
+// whose published revision the gateway has independently authorized.
+func (s *Server) checkScopedRead(r *http.Request, ref artifact.ContentRef, a artifact.Access) error {
+	if len(r.Header.Values("X-Project-Id")) == 0 {
+		return nil
+	}
+	v, err := s.service.ResolveMedia(r.Context(), principal(r), a.ProjectID, "vfa1_"+ref.VersionID)
+	if err != nil {
+		return err
+	}
+	if v.ContentRef != ref {
+		return artifact.ErrNotFound
+	}
+	return nil
+}
 func (s *Server) get(w http.ResponseWriter, r *http.Request) {
 	if !empty(w, r) {
 		return
 	}
 	ref, a, err := query(r)
+	if err == nil {
+		err = s.checkScopedRead(r, ref, a)
+	}
 	if err != nil {
 		failure(w, r, err)
 		return
@@ -238,6 +258,9 @@ func (s *Server) content(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ref, a, err := query(r)
+	if err == nil {
+		err = s.checkScopedRead(r, ref, a)
+	}
 	if err != nil {
 		failure(w, r, err)
 		return

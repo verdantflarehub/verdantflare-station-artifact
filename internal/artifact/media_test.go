@@ -342,6 +342,10 @@ func TestMediaRegistryBoundaries(t *testing.T) {
 	if _, err = f.s.Get(ctx, f.p, v.ContentRef, Access{}); err != nil {
 		t.Fatal("legacy read", err)
 	}
+	// The gateway may have authorized a published revision in another project.
+	if _, err = f.s.Get(ctx, f.p, v.ContentRef, Access{ProjectID: testID(t), RevisionID: testID(t)}); err != nil {
+		t.Fatal("published legacy reference", err)
+	}
 	req := mediaRequest(t, f, data)
 	prepared, err := f.s.PrepareMedia(ctx, f.p, req)
 	if err != nil || prepared.Status != "prepared" {

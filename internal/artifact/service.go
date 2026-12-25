@@ -421,7 +421,7 @@ func (s *Service) resolve(ctx context.Context, p Principal, ref ContentRef, acce
 	if err != nil {
 		return Version{}, err
 	}
-	if ref.ArtifactID != v.ArtifactID || (access.ProjectID != "" && v.Source.ProjectID != "" && access.ProjectID != v.Source.ProjectID) {
+	if ref.ArtifactID != v.ArtifactID {
 		return Version{}, ErrNotFound
 	}
 	return v, nil
