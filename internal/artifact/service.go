@@ -95,16 +95,26 @@ func (s *Service) prepare(ctx context.Context, p Principal, r PrepareRequest, ou
 		return Upload{}, err
 	}
 	defer rollback(tx)
-	u, err := s.prepareTx(ctx, tx, p, r, output, digest)
+	var u Upload
+	// An explicit target requests a new revision, not a new original.
+	if r.ArtifactID == "" && projectImport(r.Source, r.MIME) {
+		u, err = s.prepareLegacyMedia(ctx, tx, p, r, digest)
+	} else {
+		u, err = s.prepareTx(ctx, tx, p, r, output, digest)
+	}
 	if err != nil {
 		return Upload{}, err
 	}
 	return u, tx.Commit(ctx)
 }
 
+func lockWrite(ctx context.Context, tx pgx.Tx, p Principal, id string) error {
+	return lockKey(ctx, tx, "upload:"+p.OrganizationID+":"+p.SubjectID+":"+id)
+}
+
 func (s *Service) prepareTx(ctx context.Context, tx pgx.Tx, p Principal, r PrepareRequest, output, digest string) (Upload, error) {
 	var err error
-	if err = lockKey(ctx, tx, "upload:"+p.OrganizationID+":"+p.SubjectID+":"+r.WriteID); err != nil {
+	if err = lockWrite(ctx, tx, p, r.WriteID); err != nil {
 		return Upload{}, err
 	}
 	u, err := scanUpload(tx.QueryRow(ctx, "SELECT "+uploadColumns+" FROM station.artifact_uploads WHERE organization_id=$1 AND created_by=$2 AND write_id=$3", p.OrganizationID, p.SubjectID, r.WriteID))
@@ -207,7 +217,7 @@ func (s *Service) Put(ctx context.Context, p Principal, id string, r io.Reader) 
 	if err = lockKey(ctx, tx, "object:"+u.ObjectID); err != nil {
 		return Upload{}, err
 	}
-	if err = checkClaim(ctx, tx, u.UploadID); err != nil {
+	if err = checkClaim(ctx, tx, u); err != nil {
 		return Upload{}, err
 	}
 	_, err = s.blobs.Put(ctx, storage.Object{ID: u.ObjectID, SHA256: u.SHA256, Size: u.Size}, r)
@@ -257,7 +267,7 @@ func (s *Service) Commit(ctx context.Context, p Principal, id string) (Version, 
 			return Version{}, err
 		}
 	}
-	if err = checkClaim(ctx, tx, u.UploadID); err != nil {
+	if err = checkClaim(ctx, tx, u); err != nil {
 		return Version{}, err
 	}
 	if u.Source.Kind == "legacy_import" {

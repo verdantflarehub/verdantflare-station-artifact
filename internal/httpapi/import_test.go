@@ -82,7 +82,13 @@ func TestImportFixedAndExternalMedia(t *testing.T) {
 			if e != nil || same != ref || hits != 1 {
 				t.Fatal("reference copied", e, hits)
 			}
+			duplicate := in
+			duplicate.WriteID = id()
+			if _, e = invoke(duplicate); !errors.Is(e, artifact.ErrConflict) || hits != 1 {
+				t.Fatal("duplicate fetched", e, hits)
+			}
 			redirect := in
+			redirect.SHA256 = strings.Repeat("b", 64)
 			redirect.WriteID = id()
 			transport := s.importTransport
 			s.importTransport = importRoundTrip(func(r *http.Request) (*http.Response, error) {
@@ -110,6 +116,7 @@ func TestImportFixedAndExternalMedia(t *testing.T) {
 			}
 			in.WriteID = id()
 			in.Size--
+			in.SHA256 = strings.Repeat("c", 64)
 			in.MIME = "image/jpeg"
 			if _, e = invoke(in); !errors.Is(e, artifact.ErrInvalid) {
 				t.Fatal("bad type", e)

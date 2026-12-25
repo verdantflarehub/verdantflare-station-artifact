@@ -172,7 +172,7 @@ func TestMediaWindowDoesNotExpireID(t *testing.T) {
 	ctx := context.Background()
 	data := []byte("old")
 	r := mediaRequest(t, f, data)
-	u, err := f.s.Prepare(ctx, f.p, r)
+	u, err := f.s.PrepareMedia(ctx, f.p, r)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,7 +190,7 @@ func TestMediaWindowDoesNotExpireID(t *testing.T) {
 	}
 	data = []byte("new")
 	r = mediaRequest(t, f, data)
-	u, err = f.s.Prepare(ctx, f.p, r)
+	u, err = f.s.PrepareMedia(ctx, f.p, r)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,5 +210,106 @@ func TestMediaWindowDoesNotExpireID(t *testing.T) {
 	got, err := f.s.ResolveMedia(ctx, f.p, f.project, v.MediaID())
 	if err != nil || got.ContentRef != v.ContentRef {
 		t.Fatal(got, err)
+	}
+	retry := mediaRequest(t, f, []byte("old"))
+	if _, err = f.s.Prepare(ctx, f.p, retry); !errors.Is(err, ErrConflict) {
+		t.Fatal("legacy duplicate", err)
+	}
+	hit, err = f.s.PrepareMedia(ctx, f.p, retry)
+	if err != nil || hit != MediaHit(v) {
+		t.Fatal("cold miss", hit, err)
+	}
+	if count(t, f.db, "SELECT count(*) FROM station.artifact_uploads") != 2 {
+		t.Fatal("allocated duplicate upload")
+	}
+}
+
+func TestLegacyAndMediaShareReservation(t *testing.T) {
+	f := setup(t)
+	ctx := t.Context()
+	body := []byte("shared")
+	a := mediaRequest(t, f, body)
+	b := a
+	b.WriteID = testID(t)
+	owner, err := f.s.Prepare(ctx, f.p, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.s.PrepareImport(ctx, f.p, b); !errors.Is(err, ErrConflict) {
+		t.Fatal(err)
+	}
+	if got, err := f.s.PrepareMedia(ctx, f.p, b); err != nil || got.Status != "pending" {
+		t.Fatal(got, err)
+	}
+	if _, err = f.s.Put(ctx, f.p, owner.UploadID, bytes.NewReader(body)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.db.Exec(ctx, "UPDATE station.artifact_media_claims SET expires_at=now()-interval '1 second'"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := f.s.PrepareMedia(ctx, f.p, b); err != nil || got.Status != "pending" || got.UploadID != "" {
+		t.Fatal("legacy ready exposed", got, err)
+	}
+	v, err := f.s.Commit(ctx, f.p, owner.UploadID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := f.s.Prepare(ctx, f.p, a); err != nil || got.UploadID != owner.UploadID || got.State != "committed" {
+		t.Fatal(got, err)
+	}
+	if got, err := f.s.LookupMedia(ctx, f.p, f.project, v.SHA256, v.Size); err != nil || got.Status != "miss" {
+		t.Fatal("legacy import exposed", got, err)
+	}
+	general, err := f.s.PrepareMedia(ctx, f.p, b)
+	if err != nil || general.Status != "prepared" {
+		t.Fatal("legacy import adopted", general, err)
+	}
+	if _, err = f.s.Put(ctx, f.p, general.UploadID, bytes.NewReader(body)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.s.Commit(ctx, f.p, general.UploadID); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := f.s.Prepare(ctx, f.p, a); err != nil || got.UploadID != owner.UploadID {
+		t.Fatal("legacy replay after general import", got, err)
+	}
+	b.Size++
+	if _, err = f.s.Prepare(ctx, f.p, b); !errors.Is(err, ErrConflict) {
+		t.Fatal("reserved key reused", err)
+	}
+	if count(t, f.db, "SELECT count(*) FROM station.artifact_uploads") != 2 {
+		t.Fatal("duplicate upload")
+	}
+}
+
+func TestUnclaimedImportNotReusable(t *testing.T) {
+	f := setup(t)
+	ctx := t.Context()
+	data := []byte("historical")
+	r := mediaRequest(t, f, data)
+	u, err := f.s.Prepare(ctx, f.p, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.s.Put(ctx, f.p, u.UploadID, bytes.NewReader(data)); err != nil {
+		t.Fatal(err)
+	}
+	v, err := f.s.Commit(ctx, f.p, u.UploadID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a pre-reservation import with no known reuse scope.
+	if _, err = f.db.Exec(ctx, "DELETE FROM station.artifact_media_claims WHERE upload_id=$1", u.UploadID); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := f.s.LookupMedia(ctx, f.p, f.project, v.SHA256, v.Size); err != nil || got.Status != "miss" {
+		t.Fatal(got, err)
+	}
+	r.WriteID = testID(t)
+	if got, err := f.s.PrepareMedia(ctx, f.p, r); err != nil || got.Status != "prepared" {
+		t.Fatal(got, err)
+	}
+	if _, err = f.s.Get(ctx, f.p, v.ContentRef, Access{}); err != nil {
+		t.Fatal(err)
 	}
 }

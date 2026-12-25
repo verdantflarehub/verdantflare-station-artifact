@@ -75,9 +75,12 @@ func (k mediaKey) touch(ctx context.Context, tx pgx.Tx) error {
 	return err
 }
 
-func checkClaim(ctx context.Context, tx pgx.Tx, id string) error {
+func checkClaim(ctx context.Context, tx pgx.Tx, u Upload) error {
+	if u.VersionNo > 1 || !projectImport(u.Source, u.MIME) {
+		return nil
+	}
 	var obsolete bool
-	err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM station.artifact_media_claims WHERE upload_id=$1 AND state='superseded')", id).Scan(&obsolete)
+	err := tx.QueryRow(ctx, "SELECT NOT EXISTS(SELECT 1 FROM station.artifact_media_claims WHERE upload_id=$1 AND state IN ('active','committed'))", u.UploadID).Scan(&obsolete)
 	if err != nil {
 		return err
 	}
@@ -101,16 +104,25 @@ func (s *Service) recordMedia(ctx context.Context, tx pgx.Tx, p Principal, u Upl
 
 // The index is only a window. Re-check live versions on every hit so deleted
 // objects are not returned and equal bytes cannot silently merge two origins.
-func (s *Service) findMedia(ctx context.Context, tx pgx.Tx, p Principal, k mediaKey) (MediaResult, error) {
-	var exists bool
-	if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM station.artifact_recent_media WHERE "+mediaWhere+")", k.args()...).Scan(&exists); err != nil {
-		return MediaResult{}, err
+func (s *Service) findMedia(ctx context.Context, tx pgx.Tx, p Principal, k mediaKey, recentOnly bool) (MediaResult, error) {
+	if recentOnly {
+		var exists bool
+		if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM station.artifact_recent_media WHERE "+mediaWhere+")", k.args()...).Scan(&exists); err != nil {
+			return MediaResult{}, err
+		}
+		if !exists {
+			return MediaResult{Status: "miss"}, nil
+		}
 	}
-	if !exists {
-		return MediaResult{Status: "miss"}, nil
-	}
-	rows, err := tx.Query(ctx, `SELECT version_id::text FROM station.artifact_versions
+	// A legacy upload may be a private photo. Only a matching media request
+	// establishes that this import was registered through the general channel.
+	rows, err := tx.Query(ctx, `SELECT version_id::text FROM station.artifact_versions v
  WHERE organization_id=$1 AND created_by=$2 AND source->>'project_id'=$3 AND sha256=$4 AND size=$5
+ AND (source->>'kind' <> 'user_import' OR EXISTS (
+ SELECT 1 FROM station.artifact_uploads u JOIN station.artifact_media_claims c USING(upload_id)
+ JOIN station.artifact_media_requests m ON m.organization_id=u.organization_id
+ AND m.created_by=u.created_by AND m.write_id=u.write_id AND m.request_sha256=u.request_sha256
+ WHERE u.version_id=v.version_id AND c.state='committed'))
  AND lower(mime) ~ '^(image|video|audio|model)/' LIMIT 2`, k.args()...)
 	if err != nil {
 		return MediaResult{}, err
@@ -132,8 +144,11 @@ func (s *Service) findMedia(ctx context.Context, tx pgx.Tx, p Principal, k media
 	if err = audit(ctx, tx, p, "media.lookup", v.VersionID); err != nil {
 		return MediaResult{}, err
 	}
-	_, err = tx.Exec(ctx, "UPDATE station.artifact_recent_media SET touched_at=clock_timestamp() WHERE "+mediaWhere, k.args()...)
-	return MediaHit(v), err
+	if recentOnly {
+		_, err = tx.Exec(ctx, "UPDATE station.artifact_recent_media SET touched_at=clock_timestamp() WHERE "+mediaWhere, k.args()...)
+		return MediaHit(v), err
+	}
+	return MediaHit(v), k.touch(ctx, tx)
 }
 
 func (s *Service) LookupMedia(ctx context.Context, p Principal, project, sha string, size int64) (MediaResult, error) {
@@ -149,7 +164,7 @@ func (s *Service) LookupMedia(ctx context.Context, p Principal, project, sha str
 	if err = k.lock(ctx, tx); err != nil {
 		return MediaResult{}, err
 	}
-	result, err := s.findMedia(ctx, tx, p, k)
+	result, err := s.findMedia(ctx, tx, p, k, true)
 	if err != nil {
 		return MediaResult{}, err
 	}
@@ -173,6 +188,9 @@ func (s *Service) PrepareMedia(ctx context.Context, p Principal, r PrepareReques
 	if err != nil {
 		return MediaResult{}, err
 	}
+	if err = lockWrite(ctx, tx, p, r.WriteID); err != nil {
+		return MediaResult{}, err
+	}
 	var saved string
 	var pinned *string
 	err = tx.QueryRow(ctx, `INSERT INTO station.artifact_media_requests(organization_id,created_by,write_id,request_sha256)
@@ -191,7 +209,7 @@ func (s *Service) PrepareMedia(ctx context.Context, p Principal, r PrepareReques
 		}
 		return MediaHit(v), tx.Commit(ctx)
 	}
-	result, err := s.prepareMediaLocked(ctx, tx, p, k, r, digest)
+	result, err := s.prepareMediaLocked(ctx, tx, p, k, r, digest, false)
 	if err != nil {
 		return MediaResult{}, err
 	}
@@ -204,7 +222,7 @@ func (s *Service) PrepareMedia(ctx context.Context, p Principal, r PrepareReques
 	return result, tx.Commit(ctx)
 }
 
-func (s *Service) prepareMediaLocked(ctx context.Context, tx pgx.Tx, p Principal, k mediaKey, r PrepareRequest, digest string) (MediaResult, error) {
+func (s *Service) prepareMediaLocked(ctx context.Context, tx pgx.Tx, p Principal, k mediaKey, r PrepareRequest, digest string, legacy bool) (MediaResult, error) {
 	// Check an earlier write before considering a newer match or taking a lease.
 	old, err := scanUpload(tx.QueryRow(ctx, "SELECT "+uploadColumns+" FROM station.artifact_uploads WHERE organization_id=$1 AND created_by=$2 AND write_id=$3", k.org, k.subject, r.WriteID))
 	if err == nil {
@@ -221,7 +239,22 @@ func (s *Service) prepareMediaLocked(ctx context.Context, tx pgx.Tx, p Principal
 	} else if !errors.Is(err, ErrNotFound) {
 		return MediaResult{}, err
 	}
-	result, err := s.findMedia(ctx, tx, p, k)
+	if legacy {
+		// Without explicit reuse authority, refuse a second legacy transfer without
+		// disclosing the first upload's identity. The original key may still replay.
+		var duplicate bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM station.artifact_media_claims c
+ JOIN station.artifact_uploads u USING(upload_id)
+ JOIN station.artifact_versions v ON v.version_id=u.version_id
+ WHERE c.organization_id=$1 AND c.created_by=$2 AND c.project_id=$3 AND c.sha256=$4 AND c.size=$5
+ AND c.state='committed' AND u.write_id<>$6)`, append(k.args(), r.WriteID)...).Scan(&duplicate); err != nil {
+			return MediaResult{}, err
+		}
+		if duplicate {
+			return MediaResult{}, ErrConflict
+		}
+	}
+	result, err := s.findMedia(ctx, tx, p, k, false)
 	if err != nil || result.Status != "miss" {
 		return result, err
 	}
@@ -242,6 +275,18 @@ func (s *Service) prepareMediaLocked(ctx context.Context, tx pgx.Tx, p Principal
 		// A lost PUT receipt must never force the client to upload again.
 		err = s.blobs.Verify(ctx, storage.Object{ID: u.ObjectID, SHA256: u.SHA256, Size: u.Size})
 		if err == nil {
+			if id != old.UploadID {
+				// A different key can recover a lost receipt only for a general media upload.
+				var general bool
+				if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM station.artifact_uploads u
+ JOIN station.artifact_media_requests m USING(organization_id,created_by,write_id,request_sha256)
+ WHERE u.upload_id=$1)`, id).Scan(&general); err != nil {
+					return MediaResult{}, err
+				}
+				if !general {
+					return MediaResult{Status: "pending"}, nil
+				}
+			}
 			return MediaResult{Status: "ready", UploadID: id}, nil
 		}
 		if !errors.Is(err, os.ErrNotExist) {
@@ -270,4 +315,45 @@ func (s *Service) prepareMediaLocked(ctx context.Context, tx pgx.Tx, p Principal
 	_, err = tx.Exec(ctx, `INSERT INTO station.artifact_media_claims(organization_id,created_by,project_id,sha256,size,upload_id)
  VALUES($1,$2,$3,$4,$5,$6)`, append(k.args(), u.UploadID)...)
 	return MediaResult{Status: "prepared", UploadID: u.UploadID, ContentPath: u.ContentPath}, err
+}
+
+func projectImport(src Source, mime string) bool {
+	return src.Kind == "user_import" && src.ProjectID != "" && media(mime)
+}
+
+// Legacy clients can only consume an Upload belonging to their own write.
+// Never translate a hit or another writer's lease into permission to PUT.
+func (s *Service) prepareLegacyMedia(ctx context.Context, tx pgx.Tx, p Principal, r PrepareRequest, digest string) (Upload, error) {
+	if r.ArtifactID != "" || r.Size <= 0 {
+		return Upload{}, ErrInvalid
+	}
+	k := mediaKey{p.OrganizationID, p.SubjectID, r.Source.ProjectID, r.SHA256, r.Size}
+	if err := k.lock(ctx, tx); err != nil {
+		return Upload{}, err
+	}
+	if err := lockWrite(ctx, tx, p, r.WriteID); err != nil {
+		return Upload{}, err
+	}
+	var reserved bool
+	if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM station.artifact_media_requests WHERE organization_id=$1 AND created_by=$2 AND write_id=$3)", k.org, k.subject, r.WriteID).Scan(&reserved); err != nil {
+		return Upload{}, err
+	}
+	if reserved {
+		return Upload{}, ErrConflict
+	}
+	result, err := s.prepareMediaLocked(ctx, tx, p, k, r, digest, true)
+	if err != nil {
+		return Upload{}, err
+	}
+	u, err := scanUpload(tx.QueryRow(ctx, "SELECT "+uploadColumns+" FROM station.artifact_uploads WHERE organization_id=$1 AND created_by=$2 AND write_id=$3", k.org, k.subject, r.WriteID))
+	if errors.Is(err, ErrNotFound) {
+		return Upload{}, ErrConflict
+	}
+	if err != nil {
+		return Upload{}, err
+	}
+	if u.State != "committed" && result.UploadID != u.UploadID {
+		return Upload{}, ErrConflict
+	}
+	return u, nil
 }
