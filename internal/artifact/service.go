@@ -2,6 +2,8 @@ package artifact
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -229,7 +231,37 @@ func (s *Service) Put(ctx context.Context, p Principal, id string, r io.Reader) 
 	if err = checkClaim(ctx, tx, u); err != nil {
 		return Upload{}, err
 	}
-	_, err = s.blobs.Put(ctx, storage.Object{ID: u.ObjectID, SHA256: u.SHA256, Size: u.Size}, r)
+	// Upload rows outlive deletion. Re-read after taking the same object
+	// lock as Delete, even if the first read observed a prepared upload.
+	if err = tx.QueryRow(ctx, "SELECT state FROM station.artifact_uploads WHERE upload_id=$1", id).Scan(&u.State); err != nil {
+		return Upload{}, err
+	}
+	obj := storage.Object{ID: u.ObjectID, SHA256: u.SHA256, Size: u.Size}
+	if u.State == "committed" {
+		if _, err = s.version(ctx, tx, p.OrganizationID, u.VersionID); err != nil {
+			return Upload{}, err
+		}
+		// A retry may verify an existing object, but must never recreate it.
+		if err = s.blobs.Verify(ctx, obj); errors.Is(err, os.ErrNotExist) || errors.Is(err, storage.ErrCorrupt) {
+			return Upload{}, ErrNotReady
+		}
+		if err != nil {
+			return Upload{}, err
+		}
+		if r == nil {
+			return Upload{}, ErrInvalid
+		}
+		h := sha256.New()
+		n, err := io.Copy(h, io.LimitReader(r, u.Size+1))
+		if err != nil {
+			return Upload{}, err
+		}
+		if n != u.Size || hex.EncodeToString(h.Sum(nil)) != u.SHA256 {
+			return Upload{}, ErrInvalid
+		}
+		return u, tx.Commit(ctx)
+	}
+	_, err = s.blobs.Put(ctx, obj, r)
 	if errors.Is(err, storage.ErrMismatch) || errors.Is(err, storage.ErrInvalid) {
 		return Upload{}, ErrInvalid
 	}
@@ -532,10 +564,10 @@ func (s *Service) Delete(ctx context.Context, p Principal, ref ContentRef, reaso
 	if _, err = tx.Exec(ctx, "DELETE FROM station.artifact_objects WHERE organization_id=$1 AND object_id=$2", p.OrganizationID, objectID); err != nil {
 		return err
 	}
-	if err = s.blobs.Delete(ctx, objectID); err != nil {
+	if err = audit(ctx, tx, p, "version.delete", v.VersionID); err != nil {
 		return err
 	}
-	if err = audit(ctx, tx, p, "version.delete", v.VersionID); err != nil {
+	if err = s.blobs.Delete(ctx, objectID); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)

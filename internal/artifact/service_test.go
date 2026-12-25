@@ -364,3 +364,97 @@ func TestDirectDeleteAndStatelessRetentionCheck(t *testing.T) {
 		t.Fatal("delete removed unrelated version", err)
 	}
 }
+
+func TestDeleteFailureReconciliationAndStaleUpload(t *testing.T) {
+	f := setup(t)
+	ctx := t.Context()
+	data := []byte("version-specific deletion")
+	importReq := mediaRequest(t, f, data)
+	u, err := f.s.PrepareMedia(ctx, f.p, importReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.s.Put(ctx, f.p, u.UploadID, bytes.NewReader(data)); err != nil {
+		t.Fatal(err)
+	}
+	v, err := f.s.Commit(ctx, f.p, u.UploadID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if replay, err := f.s.Put(ctx, f.p, u.UploadID, bytes.NewReader(data)); err != nil || replay.State != "committed" {
+		t.Fatal("live PUT replay", err)
+	}
+	if _, err = f.s.Put(ctx, f.p, u.UploadID, bytes.NewReader([]byte("wrong"))); !errors.Is(err, ErrInvalid) {
+		t.Fatal("wrong replay accepted", err)
+	}
+	// Independent orders keep separate protected objects even with equal bytes.
+	for _, order := range []string{"first", "second"} {
+		req := mediaRequest(t, f, data)
+		req.Source = Source{Kind: "task_output", ServiceID: "image", ProjectID: f.project, RunID: order}
+		own, err := f.s.PrepareOriginal(ctx, f.p, OriginalRequest{Upload: req, OutputID: "slot"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = f.s.Put(ctx, f.p, own.UploadID, bytes.NewReader(data)); err != nil {
+			t.Fatal(err)
+		}
+		original, err := f.s.Commit(ctx, f.p, own.UploadID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = f.s.Delete(ctx, f.p, original.ContentRef, "fixture"); !errors.Is(err, ErrRetained) {
+			t.Fatal("unprotected original", err)
+		}
+		if err = f.blobs.Verify(ctx, storage.Object{ID: original.ObjectID, SHA256: v.SHA256, Size: v.Size}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if count(t, f.db, "SELECT count(DISTINCT object_id) FROM station.artifact_versions") != 3 {
+		t.Fatal("independent objects collapsed")
+	}
+	// Fail only at COMMIT, after the backend has completed physical removal.
+	if _, err = f.db.Exec(ctx, `CREATE FUNCTION station.fail_delete_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+ BEGIN IF NEW.action='version.delete' THEN RAISE EXCEPTION 'injected delete failure'; END IF; RETURN NEW; END $$;
+ CREATE CONSTRAINT TRIGGER fail_delete_commit AFTER INSERT ON station.artifact_events
+ DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION station.fail_delete_commit()`); err != nil {
+		t.Fatal(err)
+	}
+	if err = f.s.Delete(ctx, f.p, v.ContentRef, "fixture"); err == nil {
+		t.Fatal("commit failure ignored")
+	}
+	if _, err = f.s.Get(ctx, f.p, v.ContentRef, Access{}); err != nil {
+		t.Fatal("metadata did not roll back", err)
+	}
+	if count(t, f.db, "SELECT count(*) FROM station.artifact_objects") != 3 {
+		t.Fatal("object rows did not roll back")
+	}
+	if _, _, err = f.s.Open(ctx, f.p, v.ContentRef, Access{}); !errors.Is(err, ErrNotReady) {
+		t.Fatal("missing bytes reported ready", err)
+	}
+	verifyMissing := func() {
+		t.Helper()
+		if _, err := f.s.Put(ctx, f.p, u.UploadID, bytes.NewReader(data)); err == nil {
+			t.Fatal("stale upload recreated object")
+		}
+		if _, err := os.Stat(filepath.Join(f.dir, "objects", v.ObjectID)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("deleted bytes restored", err)
+		}
+	}
+	verifyMissing()
+	if _, err = f.db.Exec(ctx, "DROP TRIGGER fail_delete_commit ON station.artifact_events"); err != nil {
+		t.Fatal(err)
+	}
+	if err = f.s.Delete(ctx, f.p, v.ContentRef, "fixture retry"); err != nil {
+		t.Fatal(err)
+	}
+	verifyMissing()
+	if _, err = f.s.Get(ctx, f.p, v.ContentRef, Access{}); !errors.Is(err, ErrNotFound) {
+		t.Fatal(err)
+	}
+	if count(t, f.db, "SELECT count(*) FROM station.artifact_versions") != 2 || count(t, f.db, "SELECT count(*) FROM station.artifact_objects") != 2 {
+		t.Fatal("wrong survivors")
+	}
+	if got, err := f.s.LookupMedia(ctx, f.p, f.project, v.SHA256, v.Size); err != nil || got.Status != "ambiguous" {
+		t.Fatal("lost provenance", got, err)
+	}
+}
