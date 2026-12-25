@@ -37,7 +37,7 @@ func photoRoute(method, path string) string {
 
 func PhotoCallers(getenv func(string) string, primary string, now time.Time) ([]ScopedCaller, error) {
 	var result []ScopedCaller
-	for _, spec := range []struct{ name, prefix string }{{"tryon", "ARTIFACT_TRYON_"}, {"studio-photo", "ARTIFACT_STUDIO_PHOTO_"}} {
+	for _, spec := range []struct{ name, prefix string }{{"tryon", "ARTIFACT_TRYON_"}, {"studio-photo", "ARTIFACT_STUDIO_PHOTO_"}, {"image-photo", "ARTIFACT_IMAGE_PHOTO_"}} {
 		caller, err := parseCaller(getenv, primary, now, spec.name, spec.prefix)
 		if err != nil {
 			return nil, err

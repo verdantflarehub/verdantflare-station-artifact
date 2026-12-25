@@ -137,7 +137,8 @@ func (s *Server) authorizeScopedCaller(authHeader, method, path string, now time
 					return false
 				}
 				if strings.HasPrefix(path, photoBase) {
-					return c.name == photoRoute(method, path)
+					role := photoRoute(method, path)
+					return c.name == role || (c.name == "image-photo" && method == http.MethodGet && role == "tryon")
 				}
 				if c.name == "world-mcp" {
 					return matchWorldMCPArtifactRoute(method, path)

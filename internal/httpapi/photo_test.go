@@ -33,15 +33,15 @@ func TestPhotoScopedTransport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	primary, tryon, studio := id(), id(), id()
+	primary, tryon, studio, image := id(), id(), id(), id()
 	handler, err := New(service, primary)
 	if err != nil {
 		t.Fatal(err)
 	}
 	hash := func(v string) string { sum := sha256.Sum256([]byte(v)); return hex.EncodeToString(sum[:]) }
-	env := map[string]string{"ARTIFACT_TRYON_TOKEN_SHA256": hash(tryon), "ARTIFACT_STUDIO_PHOTO_TOKEN_SHA256": hash(studio)}
+	env := map[string]string{"ARTIFACT_TRYON_TOKEN_SHA256": hash(tryon), "ARTIFACT_STUDIO_PHOTO_TOKEN_SHA256": hash(studio), "ARTIFACT_IMAGE_PHOTO_TOKEN_SHA256": hash(image)}
 	callers, err := PhotoCallers(func(k string) string { return env[k] }, primary, time.Now())
-	if err != nil || len(callers) != 2 {
+	if err != nil || len(callers) != 3 {
 		t.Fatal(err)
 	}
 	if err = handler.WithScopedCallers(primary, callers); err != nil {
@@ -95,7 +95,7 @@ func TestPhotoScopedTransport(t *testing.T) {
 		t.Fatal("reservation changed")
 	}
 	path := photoBase + first.ArtifactID + "/content"
-	for _, token := range []string{tryon, primary} {
+	for _, token := range []string{tryon, primary, image} {
 		call(403, token, "PUT", path, data, a)
 	}
 	wrong := a
@@ -109,6 +109,13 @@ func TestPhotoScopedTransport(t *testing.T) {
 	}
 	for _, token := range []string{studio, primary} {
 		call(403, token, "GET", path, nil, a)
+	}
+	call(403, image, "GET", path, nil, wrong)
+	call(403, image, "POST", photoBase+"prepare", req, a)
+	call(403, image, "POST", photoBase+"revoke", a, a)
+	call(403, image, "GET", "/v2/artifacts/"+first.ArtifactID[5:]+"/content", nil, a)
+	if string(call(200, image, "GET", path, nil, a)) != data {
+		t.Fatal("image read")
 	}
 	call(403, tryon, "GET", path, nil, wrong)
 	call(403, tryon, "POST", photoBase+"revoke", wrong, wrong)
@@ -141,6 +148,7 @@ func TestPhotoScopedTransport(t *testing.T) {
 	}
 	req.PhotoScope = a
 	call(403, tryon, "POST", photoBase+"prepare", req, a)
+	call(403, image, "GET", path, nil, a)
 	call(403, tryon, "GET", path, nil, a)
 	call(403, studio, "PUT", path, data, a)
 	if string(call(200, tryon, "GET", path2, nil, other)) != data {
