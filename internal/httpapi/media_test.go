@@ -85,9 +85,22 @@ func TestMediaMCPRoundTrip(t *testing.T) {
 	if !ok || upload["status"] != "prepared" {
 		t.Fatal(upload)
 	}
+	if wrong := request("PUT", path, body, id()); wrong.Code != 403 {
+		t.Fatal("wrong project PUT", wrong.Code)
+	}
+	if wrong := request("GET", "/v2/artifacts/uploads/"+upload["upload_id"].(string), "", id()); wrong.Code != 403 {
+		t.Fatal("wrong project status", wrong.Code)
+	}
 	put := request("PUT", path, body, project)
 	if put.Code != 200 {
 		t.Fatal(put.Code, put.Body)
+	}
+	recovered := call("artifact.write", prepare, project, false)
+	if recovered["status"] != "ready" || recovered["upload_id"] != upload["upload_id"] || len(recovered) != 2 {
+		t.Fatal(recovered)
+	}
+	if wrong := request("POST", "/v2/artifacts/uploads/"+upload["upload_id"].(string)+"/commit", "", id()); wrong.Code != 403 {
+		t.Fatal("wrong project commit", wrong.Code)
 	}
 	commit := obj{"project_id": project, "mode": "commit_media", "upload_id": upload["upload_id"]}
 	call("artifact.write", commit, id(), true)
@@ -108,8 +121,15 @@ func TestMediaMCPRoundTrip(t *testing.T) {
 	if !ok || descriptor["artifact_id"] != global || descriptor["version_id"] != nil {
 		t.Fatal(descriptor)
 	}
+	if wrong := request("GET", download, "", id()); wrong.Code != 403 {
+		t.Fatal("wrong download scope", wrong.Code)
+	}
+	otherProject := id()
+	if wrong := request("GET", strings.Replace(download, project, otherProject, 1), "", otherProject); wrong.Code != 404 {
+		t.Fatal("rewritten download scope", wrong.Code)
+	}
 	file := request("GET", download, "", project)
-	if file.Code != 200 || file.Body.String() != body {
+	if file.Code != 200 || file.Body.String() != body || sha256.Sum256(file.Body.Bytes()) != hash || file.Header().Get("ETag") != "\"sha256-"+sha+"\"" {
 		t.Fatal(file.Code)
 	}
 	read["content_ref"] = ref

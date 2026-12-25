@@ -3,6 +3,7 @@ package artifact
 import (
 	"context"
 	"errors"
+	"mime"
 	"os"
 	"strings"
 
@@ -18,6 +19,62 @@ func media(mime string) bool {
 	return ok && (typ == "image" || typ == "video" || typ == "audio" || typ == "model")
 }
 
+// Only the general media protocol records both a matching request and claim.
+// Ordinary imports may be consent-bound. Their original ContentRef remains
+// available through the separately authorized legacy path.
+const generalImport = `SELECT 1 FROM station.artifact_uploads u
+ JOIN station.artifact_media_requests m USING(organization_id,created_by,write_id,request_sha256)
+ JOIN station.artifact_media_claims c ON c.upload_id=u.upload_id`
+
+func registeredImport(ctx context.Context, q querier, version string, committed bool) (bool, error) {
+	var registered bool
+	err := q.QueryRow(ctx, "SELECT EXISTS("+generalImport+`
+ WHERE u.version_id=$1 AND (c.state='committed' OR (NOT $2::boolean AND c.state='active')))`, version, committed).Scan(&registered)
+	return registered, err
+}
+
+func checkMediaAccess(ctx context.Context, q querier, v Version, project string) error {
+	if v.Source.ProjectID != project || !media(v.MIME) {
+		return ErrNotFound
+	}
+	if v.Source.Kind == "user_import" {
+		ok, err := registeredImport(ctx, q, v.VersionID, true)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return ErrNotFound
+		}
+	}
+	return nil
+}
+
+// CommitMedia refuses legacy or restricted upload handles before committing.
+func (s *Service) CommitMedia(ctx context.Context, p Principal, project, id string) (MediaResult, error) {
+	if !ValidID(project) {
+		return MediaResult{}, ErrInvalid
+	}
+	u, err := s.Upload(ctx, p, id)
+	if err != nil {
+		return MediaResult{}, err
+	}
+	if !projectImport(u.Source, u.MIME) || u.Source.ProjectID != project {
+		return MediaResult{}, ErrForbidden
+	}
+	ok, err := registeredImport(ctx, s.db, u.VersionID, false)
+	if err != nil {
+		return MediaResult{}, err
+	}
+	if !ok {
+		return MediaResult{}, ErrForbidden
+	}
+	v, err := s.Commit(ctx, p, id)
+	if err != nil {
+		return MediaResult{}, err
+	}
+	return MediaHit(v), nil
+}
+
 // Project access is granted upstream. Never use a guessed ID to discover
 // files in a different project, even within the caller's organization.
 func (s *Service) ResolveMedia(ctx context.Context, p Principal, project, id string) (Version, error) {
@@ -29,8 +86,8 @@ func (s *Service) ResolveMedia(ctx context.Context, p Principal, project, id str
 	if err != nil {
 		return Version{}, err
 	}
-	if v.Source.ProjectID != project || !media(v.MIME) {
-		return Version{}, ErrNotFound
+	if err = checkMediaAccess(ctx, s.db, v, project); err != nil {
+		return Version{}, err
 	}
 	return s.Get(ctx, p, v.ContentRef, Access{})
 }
@@ -119,9 +176,7 @@ func (s *Service) findMedia(ctx context.Context, tx pgx.Tx, p Principal, k media
 	rows, err := tx.Query(ctx, `SELECT version_id::text FROM station.artifact_versions v
  WHERE organization_id=$1 AND created_by=$2 AND source->>'project_id'=$3 AND sha256=$4 AND size=$5
  AND (source->>'kind' <> 'user_import' OR EXISTS (
- SELECT 1 FROM station.artifact_uploads u JOIN station.artifact_media_claims c USING(upload_id)
- JOIN station.artifact_media_requests m ON m.organization_id=u.organization_id
- AND m.created_by=u.created_by AND m.write_id=u.write_id AND m.request_sha256=u.request_sha256
+ `+generalImport+`
  WHERE u.version_id=v.version_id AND c.state='committed'))
  AND lower(mime) ~ '^(image|video|audio|model)/' LIMIT 2`, k.args()...)
 	if err != nil {
@@ -207,6 +262,12 @@ func (s *Service) PrepareMedia(ctx context.Context, p Principal, r PrepareReques
 		if err != nil {
 			return MediaResult{}, err
 		}
+		if err = checkMediaAccess(ctx, tx, v, k.project); err != nil {
+			return MediaResult{}, err
+		}
+		if !sameMediaType(v.MIME, r.MIME) {
+			return MediaResult{}, ErrConflict
+		}
 		return MediaHit(v), tx.Commit(ctx)
 	}
 	result, err := s.prepareMediaLocked(ctx, tx, p, k, r, digest, false)
@@ -214,6 +275,9 @@ func (s *Service) PrepareMedia(ctx context.Context, p Principal, r PrepareReques
 		return MediaResult{}, err
 	}
 	if result.Status == "hit" {
+		if !sameMediaType(result.MIME, r.MIME) {
+			return MediaResult{}, ErrConflict
+		}
 		_, err = tx.Exec(ctx, `UPDATE station.artifact_media_requests SET version_id=$4 WHERE organization_id=$1 AND created_by=$2 AND write_id=$3`, k.org, k.subject, r.WriteID, strings.TrimPrefix(result.ArtifactID, "vfa1_"))
 		if err != nil {
 			return MediaResult{}, err
@@ -277,13 +341,11 @@ func (s *Service) prepareMediaLocked(ctx context.Context, tx pgx.Tx, p Principal
 		if err == nil {
 			if id != old.UploadID {
 				// A different key can recover a lost receipt only for a general media upload.
-				var general bool
-				if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM station.artifact_uploads u
- JOIN station.artifact_media_requests m USING(organization_id,created_by,write_id,request_sha256)
- WHERE u.upload_id=$1)`, id).Scan(&general); err != nil {
+				general, err := registeredImport(ctx, tx, u.VersionID, false)
+				if err != nil {
 					return MediaResult{}, err
 				}
-				if !general {
+				if !general || !sameMediaType(u.MIME, r.MIME) {
 					return MediaResult{Status: "pending"}, nil
 				}
 			}
@@ -315,6 +377,12 @@ func (s *Service) prepareMediaLocked(ctx context.Context, tx pgx.Tx, p Principal
 	_, err = tx.Exec(ctx, `INSERT INTO station.artifact_media_claims(organization_id,created_by,project_id,sha256,size,upload_id)
  VALUES($1,$2,$3,$4,$5,$6)`, append(k.args(), u.UploadID)...)
 	return MediaResult{Status: "prepared", UploadID: u.UploadID, ContentPath: u.ContentPath}, err
+}
+
+func sameMediaType(a, b string) bool {
+	ma, _, ea := mime.ParseMediaType(a)
+	mb, _, eb := mime.ParseMediaType(b)
+	return ea == nil && eb == nil && ma == mb
 }
 
 func projectImport(src Source, mime string) bool {

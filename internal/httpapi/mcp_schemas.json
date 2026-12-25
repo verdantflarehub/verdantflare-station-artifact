@@ -1,7 +1,7 @@
 [
   {
     "name": "artifact.write",
-    "description": "Save small UTF-8 text, prepare a streamed upload, or recover and commit an existing upload.",
+    "description": "Use prepare_media with the original write_id. Upload only on prepared, commit on ready, reuse hit, and stop on pending or ambiguous. Legacy modes remain available.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "title": "ArtifactWriteRequest",
@@ -571,35 +571,37 @@
           "type": "object",
           "additionalProperties": false,
           "required": [
-            "project_id",
             "mode",
+            "project_id",
             "write_id",
             "sha256",
             "size",
             "mime"
           ],
           "properties": {
-            "project_id": {
-              "type": "string",
-              "format": "uuid"
-            },
             "mode": {
               "const": "prepare_media"
             },
+            "project_id": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+            },
             "write_id": {
               "type": "string",
-              "format": "uuid"
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
             },
             "sha256": {
               "type": "string",
-              "pattern": "^[a-f0-9]{64}$"
+              "pattern": "^[0-9a-f]{64}$"
             },
             "size": {
               "type": "integer",
               "minimum": 1
             },
             "mime": {
-              "type": "string"
+              "type": "string",
+              "maxLength": 256,
+              "pattern": "^([iI][mM][aA][gG][eE]|[aA][uU][dD][iI][oO]|[vV][iI][dD][eE][oO]|[mM][oO][dD][eE][lL])/[^\\s;/]+(?:;[^\\r\\n]+)?$"
             }
           }
         },
@@ -607,21 +609,21 @@
           "type": "object",
           "additionalProperties": false,
           "required": [
-            "project_id",
             "mode",
+            "project_id",
             "upload_id"
           ],
           "properties": {
-            "project_id": {
-              "type": "string",
-              "format": "uuid"
-            },
             "mode": {
               "const": "commit_media"
             },
+            "project_id": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+            },
             "upload_id": {
               "type": "string",
-              "format": "uuid"
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
             }
           }
         }
@@ -630,28 +632,16 @@
   },
   {
     "name": "artifact.read",
-    "description": "Read authorized immutable content metadata, small text, or a controlled download path.",
+    "description": "Read a fixed artifact_id in an authorized project revision. Download only through the returned controlled path. Legacy content_ref reads remain available.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "title": "ArtifactReadRequest",
       "type": "object",
       "additionalProperties": false,
-      "required": ["mode"],
-      "oneOf": [
-        {
-          "required": ["content_ref"],
-          "not": {"anyOf": [{"required": ["artifact_id"]}, {"required": ["project_id"]}, {"required": ["revision_id"]}]}
-        },
-        {
-          "required": ["artifact_id", "project_id", "revision_id"],
-          "properties": {"mode": {"enum": ["metadata", "download"]}},
-          "not": {"anyOf": [{"required": ["content_ref"]}, {"required": ["access"]}]}
-        }
+      "required": [
+        "mode"
       ],
       "properties": {
-        "artifact_id": {"type": "string", "pattern": "^vfa1_[a-f0-9-]{36}$"},
-        "project_id": {"type": "string", "format": "uuid"},
-        "revision_id": {"type": "string", "format": "uuid"},
         "mode": {
           "enum": [
             "metadata",
@@ -742,13 +732,80 @@
               "maxProperties": 2
             }
           ]
+        },
+        "artifact_id": {
+          "type": "string",
+          "pattern": "^vfa1_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "project_id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "revision_id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
         }
-      }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "content_ref"
+          ],
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "artifact_id"
+                ]
+              },
+              {
+                "required": [
+                  "project_id"
+                ]
+              },
+              {
+                "required": [
+                  "revision_id"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "required": [
+            "artifact_id",
+            "project_id",
+            "revision_id"
+          ],
+          "properties": {
+            "mode": {
+              "enum": [
+                "metadata",
+                "download"
+              ]
+            }
+          },
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "content_ref"
+                ]
+              },
+              {
+                "required": [
+                  "access"
+                ]
+              }
+            ]
+          }
+        }
+      ]
     }
   },
   {
     "name": "artifact.delete",
-    "description": "Delete one fixed content version. Protected generation originals return CONTENT_RETAINED and remain readable with authorization.",
+    "description": "Delete one fixed content version using the existing direct storage deletion.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "title": "ArtifactDeleteToolRequest",
@@ -797,6 +854,8 @@
     "name": "artifact.import",
     "description": "Resolve a fixed reference in an authorized project revision or import approved HTTPS media once per write_id. Does not commit a project revision.",
     "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "title": "ArtifactImportRequest",
       "type": "object",
       "oneOf": [
         {
@@ -870,7 +929,7 @@
             },
             "expected_sha256": {
               "type": "string",
-              "pattern": "^[a-f0-9]{64}$"
+              "pattern": "^[0-9a-f]{64}$"
             },
             "size": {
               "type": "integer",
@@ -901,6 +960,8 @@
     "name": "artifact.lookup",
     "description": "Resolve a fixed media ID or check SHA-256 and size within an authorized project before uploading. Never upload on error or ambiguity.",
     "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "title": "ArtifactLookupRequest",
       "type": "object",
       "oneOf": [
         {
@@ -913,11 +974,11 @@
           "properties": {
             "project_id": {
               "type": "string",
-              "format": "uuid"
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
             },
             "artifact_id": {
               "type": "string",
-              "pattern": "^vfa1_[a-f0-9-]{36}$"
+              "pattern": "^vfa1_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
             }
           }
         },
@@ -932,11 +993,11 @@
           "properties": {
             "project_id": {
               "type": "string",
-              "format": "uuid"
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
             },
             "sha256": {
               "type": "string",
-              "pattern": "^[a-f0-9]{64}$"
+              "pattern": "^[0-9a-f]{64}$"
             },
             "size": {
               "type": "integer",

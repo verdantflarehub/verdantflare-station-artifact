@@ -85,6 +85,20 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if strings.HasPrefix(r.URL.Path, "/v2/artifacts/uploads/") {
+		// Trusted backend clients may use the legacy unscoped endpoint.
+		// If delegated project context is supplied, bind every transfer to it.
+		if len(r.Header.Values("X-Project-Id")) > 0 {
+			parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/v2/artifacts/uploads/"), "/")
+			u, err := s.service.Upload(r.Context(), p, parts[0])
+			if err != nil {
+				failure(w, r, err)
+				return
+			}
+			if !(mediaScope{ProjectID: u.Source.ProjectID}).authorized(r) {
+				failure(w, r, artifact.ErrForbidden)
+				return
+			}
+		}
 		s.uploads.ServeHTTP(w, r)
 		return
 	}
@@ -199,6 +213,9 @@ func query(r *http.Request) (artifact.ContentRef, artifact.Access, error) {
 	}
 	ref := artifact.ContentRef{StoreID: q.Get("store_id"), ArtifactID: q.Get("artifact_id"), VersionID: r.PathValue("version")}
 	a := artifact.Access{ProjectID: q.Get("project_id"), RevisionID: q.Get("project_revision_id"), AssetID: q.Get("asset_id"), AssetVersionID: q.Get("asset_version_id"), WorldDraftID: q.Get("world_draft_id"), WorldDraftRevisionID: q.Get("world_draft_revision_id")}
+	if len(r.Header.Values("X-Project-Id")) > 0 && !(mediaScope{ProjectID: a.ProjectID}).authorized(r) {
+		return ref, a, artifact.ErrForbidden
+	}
 	if !ref.Valid() || !a.Valid() {
 		return ref, a, artifact.ErrInvalid
 	}

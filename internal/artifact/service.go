@@ -117,6 +117,15 @@ func (s *Service) prepareTx(ctx context.Context, tx pgx.Tx, p Principal, r Prepa
 	if err = lockWrite(ctx, tx, p, r.WriteID); err != nil {
 		return Upload{}, err
 	}
+	// A pending or hit-only media request also owns its write key.
+	var conflict bool
+	if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM station.artifact_media_requests
+ WHERE organization_id=$1 AND created_by=$2 AND write_id=$3 AND request_sha256<>$4)`, p.OrganizationID, p.SubjectID, r.WriteID, digest).Scan(&conflict); err != nil {
+		return Upload{}, err
+	}
+	if conflict {
+		return Upload{}, ErrConflict
+	}
 	u, err := scanUpload(tx.QueryRow(ctx, "SELECT "+uploadColumns+" FROM station.artifact_uploads WHERE organization_id=$1 AND created_by=$2 AND write_id=$3", p.OrganizationID, p.SubjectID, r.WriteID))
 	if err == nil {
 		if u.RequestHash != digest {
@@ -380,7 +389,7 @@ func (s *Service) resolve(ctx context.Context, p Principal, ref ContentRef, acce
 	if err != nil {
 		return Version{}, err
 	}
-	if ref.ArtifactID != v.ArtifactID {
+	if ref.ArtifactID != v.ArtifactID || (access.ProjectID != "" && v.Source.ProjectID != "" && access.ProjectID != v.Source.ProjectID) {
 		return Version{}, ErrNotFound
 	}
 	return v, nil

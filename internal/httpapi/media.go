@@ -158,18 +158,10 @@ func (s *Server) mediaCall(r *http.Request, op string, args []byte) (any, error)
 		if !in.authorized(r) {
 			return nil, artifact.ErrForbidden
 		}
-		u, err := s.service.Upload(ctx, p, in.UploadID)
-		if err != nil {
-			return nil, err
+		if in.Mode != op {
+			return nil, artifact.ErrInvalid
 		}
-		if u.Source.Kind != "user_import" || u.Source.ProjectID != in.ProjectID {
-			return nil, artifact.ErrForbidden
-		}
-		v, err := s.service.Commit(ctx, p, in.UploadID)
-		if err != nil {
-			return nil, err
-		}
-		return artifact.MediaHit(v), nil
+		return s.service.CommitMedia(ctx, p, in.ProjectID, in.UploadID)
 	}
 	return nil, artifact.ErrInvalid
 }

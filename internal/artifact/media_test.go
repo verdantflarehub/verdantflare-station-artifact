@@ -313,3 +313,75 @@ func TestUnclaimedImportNotReusable(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestMediaRegistryBoundaries(t *testing.T) {
+	f := setup(t)
+	ctx := t.Context()
+	data := []byte("separate permissions")
+	legacy := mediaRequest(t, f, data)
+	u, err := f.s.Prepare(ctx, f.p, legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.s.Put(ctx, f.p, u.UploadID, bytes.NewReader(data)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.s.CommitMedia(ctx, f.p, f.project, u.UploadID); !errors.Is(err, ErrForbidden) {
+		t.Fatal("legacy commit accepted", err)
+	}
+	if count(t, f.db, "SELECT count(*) FROM station.artifact_versions") != 0 {
+		t.Fatal("denied commit persisted")
+	}
+	v, err := f.s.Commit(ctx, f.p, u.UploadID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.s.ResolveMedia(ctx, f.p, f.project, v.MediaID()); !errors.Is(err, ErrNotFound) {
+		t.Fatal("legacy import reclassified", err)
+	}
+	if _, err = f.s.Get(ctx, f.p, v.ContentRef, Access{}); err != nil {
+		t.Fatal("legacy read", err)
+	}
+	req := mediaRequest(t, f, data)
+	prepared, err := f.s.PrepareMedia(ctx, f.p, req)
+	if err != nil || prepared.Status != "prepared" {
+		t.Fatal(prepared, err)
+	}
+	if _, err = f.s.Put(ctx, f.p, prepared.UploadID, bytes.NewReader(data)); err != nil {
+		t.Fatal(err)
+	}
+	restarted, err := New(ctx, f.db, f.blobs, f.store, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := restarted.PrepareMedia(ctx, f.p, req)
+	if err != nil || got.Status != "ready" || got.UploadID != prepared.UploadID {
+		t.Fatal(got, err)
+	}
+	other := f.p
+	other.SubjectID = f.guest
+	if _, err = restarted.CommitMedia(ctx, other, f.project, prepared.UploadID); !errors.Is(err, ErrNotFound) {
+		t.Fatal("other subject", err)
+	}
+	receipt, err := restarted.CommitMedia(ctx, f.p, f.project, got.UploadID)
+	if err != nil || receipt.Status != "hit" || receipt.ArtifactID == v.MediaID() {
+		t.Fatal(receipt, err)
+	}
+	req.WriteID = testID(t)
+	req.MIME = "video/mp4"
+	if _, err = restarted.PrepareMedia(ctx, f.p, req); !errors.Is(err, ErrConflict) {
+		t.Fatal("MIME mismatch", err)
+	}
+	req.MIME = "image/png"
+	if hit, err := restarted.PrepareMedia(ctx, f.p, req); err != nil || hit != receipt {
+		t.Fatal(hit, err)
+	}
+	text := f.request(t, []byte("different"))
+	text.WriteID = req.WriteID
+	if _, err = restarted.Prepare(ctx, f.p, text); !errors.Is(err, ErrConflict) {
+		t.Fatal("pinned key overwritten", err)
+	}
+	if count(t, f.db, "SELECT count(*) FROM station.artifact_uploads") != 2 {
+		t.Fatal("unexpected transfer")
+	}
+}
