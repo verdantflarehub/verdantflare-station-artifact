@@ -85,6 +85,9 @@ func (s *Service) prepare(ctx context.Context, p Principal, r PrepareRequest, ou
 	if !p.Valid() {
 		return Upload{}, ErrForbidden
 	}
+	if clientDraftDenied(ctx, r.Source, r.MIME) {
+		return Upload{}, ErrForbidden
+	}
 	if !r.Valid(s.maxSize) {
 		return Upload{}, ErrInvalid
 	}
@@ -99,7 +102,7 @@ func (s *Service) prepare(ctx context.Context, p Principal, r PrepareRequest, ou
 	defer rollback(tx)
 	var u Upload
 	// An explicit target requests a new revision, not a new original.
-	if r.ArtifactID == "" && projectImport(r.Source, r.MIME) {
+	if r.ArtifactID == "" && scopedMediaImport(r.Source, r.MIME) {
 		u, err = s.prepareLegacyMedia(ctx, tx, p, r, digest)
 	} else {
 		u, err = s.prepareTx(ctx, tx, p, r, output, digest)
@@ -210,7 +213,11 @@ func (s *Service) Upload(ctx context.Context, p Principal, id string) (Upload, e
 	if !p.Valid() || !ValidID(id) {
 		return Upload{}, ErrInvalid
 	}
-	return scanUpload(s.db.QueryRow(ctx, "SELECT "+uploadColumns+" FROM station.artifact_uploads WHERE organization_id=$1 AND created_by=$2 AND upload_id=$3", p.OrganizationID, p.SubjectID, id))
+	u, err := scanUpload(s.db.QueryRow(ctx, "SELECT "+uploadColumns+" FROM station.artifact_uploads WHERE organization_id=$1 AND created_by=$2 AND upload_id=$3", p.OrganizationID, p.SubjectID, id))
+	if err == nil && clientDraftDenied(ctx, u.Source, u.MIME) {
+		return Upload{}, ErrForbidden
+	}
+	return u, err
 }
 
 func (s *Service) Put(ctx context.Context, p Principal, id string, r io.Reader) (Upload, error) {
@@ -302,8 +309,8 @@ func (s *Service) Commit(ctx context.Context, p Principal, id string) (Version, 
 		}
 		return v, tx.Commit(ctx)
 	}
-	if u.Source.ProjectID != "" && media(u.MIME) && u.Size > 0 {
-		k := mediaKey{p.OrganizationID, p.SubjectID, u.Source.ProjectID, u.SHA256, u.Size}
+	if scopeOf(u.Source).Valid() && media(u.MIME) && u.Size > 0 {
+		k := mediaKey{p.OrganizationID, p.SubjectID, scopeOf(u.Source), u.SHA256, u.Size}
 		if err = k.lock(ctx, tx); err != nil {
 			return Version{}, err
 		}
@@ -420,6 +427,14 @@ func (s *Service) resolve(ctx context.Context, p Principal, ref ContentRef, acce
 	v, err := s.version(ctx, s.db, p.OrganizationID, ref.VersionID)
 	if err != nil {
 		return Version{}, err
+	}
+	// Studio validates project revision membership separately on publication.
+	if draft, client := ctx.Value(studioDraftKey{}).(string); client && v.Source.WorldDraftID != "" && media(v.MIME) && access.ProjectID == "" {
+		// A fixed-ID lookup already carries a verified draft header. Ordinary
+		// reads instead carry a revision checked by the gateway.
+		if (draft != v.Source.WorldDraftID && access.WorldDraftID != v.Source.WorldDraftID) || v.CreatedBy != p.SubjectID {
+			return Version{}, ErrForbidden
+		}
 	}
 	if ref.ArtifactID != v.ArtifactID {
 		return Version{}, ErrNotFound

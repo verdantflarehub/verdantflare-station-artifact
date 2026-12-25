@@ -11,6 +11,19 @@ import (
 	"github.com/verdantflarehub/verdantflare-station-artifact/internal/storage"
 )
 
+// Studio forwards client operations, unlike backend manifest and retention
+// readers. A client cannot drop its draft scope to replay a legacy upload.
+type studioDraftKey struct{}
+
+func WithStudioClient(ctx context.Context, draftID string) context.Context {
+	return context.WithValue(ctx, studioDraftKey{}, draftID)
+}
+
+func clientDraftDenied(ctx context.Context, source Source, mime string) bool {
+	draft, client := ctx.Value(studioDraftKey{}).(string)
+	return client && source.WorldDraftID != "" && media(mime) && source.WorldDraftID != draft
+}
+
 // MediaID names the version, never the mutable logical asset or a provider ID.
 func (v Version) MediaID() string { return "vfa1_" + v.VersionID }
 
@@ -33,11 +46,30 @@ func registeredImport(ctx context.Context, q querier, version string, committed 
 	return registered, err
 }
 
-func checkMediaAccess(ctx context.Context, q querier, v Version, project string) error {
-	if v.Source.ProjectID != project || !media(v.MIME) {
+// MediaScope is validated at the gateway and again before selecting a
+// namespace. Object identity never implies authority to cross scopes.
+type MediaScope struct {
+	ProjectID    string `json:"project_id,omitempty"`
+	WorldDraftID string `json:"world_draft_id,omitempty"`
+}
+
+func (m MediaScope) Valid() bool {
+	return (ValidID(m.ProjectID) && m.WorldDraftID == "") || (ValidID(m.WorldDraftID) && m.ProjectID == "")
+}
+func (m MediaScope) id() string {
+	if m.WorldDraftID != "" {
+		return m.WorldDraftID
+	}
+	return m.ProjectID
+}
+func scopeOf(src Source) MediaScope {
+	return MediaScope{ProjectID: src.ProjectID, WorldDraftID: src.WorldDraftID}
+}
+func checkMediaAccess(ctx context.Context, q querier, v Version, scope MediaScope, p Principal) error {
+	if scopeOf(v.Source) != scope || !media(v.MIME) || v.Size <= 0 || (scope.WorldDraftID != "" && v.CreatedBy != p.SubjectID) {
 		return ErrNotFound
 	}
-	if v.Source.Kind == "user_import" {
+	if v.Source.Kind == "user_import" && scope.ProjectID != "" {
 		ok, err := registeredImport(ctx, q, v.VersionID, true)
 		if err != nil {
 			return err
@@ -51,14 +83,17 @@ func checkMediaAccess(ctx context.Context, q querier, v Version, project string)
 
 // CommitMedia refuses legacy or restricted upload handles before committing.
 func (s *Service) CommitMedia(ctx context.Context, p Principal, project, id string) (MediaResult, error) {
-	if !ValidID(project) {
+	return s.CommitScopedMedia(ctx, p, MediaScope{ProjectID: project}, id)
+}
+func (s *Service) CommitScopedMedia(ctx context.Context, p Principal, scope MediaScope, id string) (MediaResult, error) {
+	if !scope.Valid() {
 		return MediaResult{}, ErrInvalid
 	}
 	u, err := s.Upload(ctx, p, id)
 	if err != nil {
 		return MediaResult{}, err
 	}
-	if !projectImport(u.Source, u.MIME) || u.Source.ProjectID != project {
+	if !scopedMediaImport(u.Source, u.MIME) || scopeOf(u.Source) != scope {
 		return MediaResult{}, ErrForbidden
 	}
 	ok, err := registeredImport(ctx, s.db, u.VersionID, false)
@@ -78,15 +113,18 @@ func (s *Service) CommitMedia(ctx context.Context, p Principal, project, id stri
 // Project access is granted upstream. Never use a guessed ID to discover
 // files in a different project, even within the caller's organization.
 func (s *Service) ResolveMedia(ctx context.Context, p Principal, project, id string) (Version, error) {
+	return s.ResolveScopedMedia(ctx, p, MediaScope{ProjectID: project}, id)
+}
+func (s *Service) ResolveScopedMedia(ctx context.Context, p Principal, scope MediaScope, id string) (Version, error) {
 	version, ok := strings.CutPrefix(id, "vfa1_")
-	if !p.Valid() || !ValidID(project) || !ok || !ValidID(version) {
+	if !p.Valid() || !scope.Valid() || !ok || !ValidID(version) {
 		return Version{}, ErrInvalid
 	}
 	v, err := s.version(ctx, s.db, p.OrganizationID, version)
 	if err != nil {
 		return Version{}, err
 	}
-	if err = checkMediaAccess(ctx, s.db, v, project); err != nil {
+	if err = checkMediaAccess(ctx, s.db, v, scope, p); err != nil {
 		return Version{}, err
 	}
 	return s.Get(ctx, p, v.ContentRef, Access{})
@@ -107,33 +145,54 @@ func MediaHit(v Version) MediaResult {
 }
 
 type mediaKey struct {
-	org, subject, project, sha string
-	size                       int64
+	org, subject string
+	scope        MediaScope
+	sha          string
+	size         int64
 }
 
-func (k mediaKey) args() []any { return []any{k.org, k.subject, k.project, k.sha, k.size} }
+func (k mediaKey) args() []any { return []any{k.org, k.subject, k.scope.id(), k.sha, k.size} }
 func (k mediaKey) lock(ctx context.Context, tx pgx.Tx) error {
 	// Short transaction lock serializes LRU updates and reservations, not transfers.
-	return lockKey(ctx, tx, "media:"+k.org+":"+k.subject+":"+k.project)
+	prefix := "media:"
+	if k.scope.WorldDraftID != "" {
+		prefix = "draft-media:"
+	}
+	return lockKey(ctx, tx, prefix+k.org+":"+k.subject+":"+k.scope.id())
 }
 
-const mediaWhere = "organization_id=$1 AND created_by=$2 AND project_id=$3 AND sha256=$4 AND size=$5"
+// SQL identifiers come exclusively from these fixed pairs.
+func (k mediaKey) column() string {
+	if k.scope.WorldDraftID != "" {
+		return "world_draft_id"
+	}
+	return "project_id"
+}
+func (k mediaKey) recent() string {
+	if k.scope.WorldDraftID != "" {
+		return "station.artifact_recent_draft_media"
+	}
+	return "station.artifact_recent_media"
+}
+func (k mediaKey) where() string {
+	return "organization_id=$1 AND created_by=$2 AND " + k.column() + "=$3 AND sha256=$4 AND size=$5"
+}
 
 func (k mediaKey) touch(ctx context.Context, tx pgx.Tx) error {
-	_, err := tx.Exec(ctx, `INSERT INTO station.artifact_recent_media(organization_id,created_by,project_id,sha256,size)
- VALUES($1,$2,$3,$4,$5) ON CONFLICT (organization_id,created_by,project_id,sha256,size)
+	_, err := tx.Exec(ctx, `INSERT INTO `+k.recent()+`(organization_id,created_by,`+k.column()+`,sha256,size)
+ VALUES($1,$2,$3,$4,$5) ON CONFLICT (organization_id,created_by,`+k.column()+`,sha256,size)
  DO UPDATE SET touched_at=clock_timestamp()`, k.args()...)
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, `DELETE FROM station.artifact_recent_media WHERE organization_id=$1 AND created_by=$2 AND project_id=$3
- AND (sha256,size) IN (SELECT sha256,size FROM station.artifact_recent_media
- WHERE organization_id=$1 AND created_by=$2 AND project_id=$3 ORDER BY touched_at DESC,sha256,size OFFSET 2000)`, k.org, k.subject, k.project)
+	_, err = tx.Exec(ctx, `DELETE FROM `+k.recent()+` WHERE organization_id=$1 AND created_by=$2 AND `+k.column()+`=$3
+ AND (sha256,size) IN (SELECT sha256,size FROM `+k.recent()+`
+ WHERE organization_id=$1 AND created_by=$2 AND `+k.column()+`=$3 ORDER BY touched_at DESC,sha256,size OFFSET 2000)`, k.org, k.subject, k.scope.id())
 	return err
 }
 
 func checkClaim(ctx context.Context, tx pgx.Tx, u Upload) error {
-	if u.VersionNo > 1 || !projectImport(u.Source, u.MIME) {
+	if u.VersionNo > 1 || !scopedMediaImport(u.Source, u.MIME) {
 		return nil
 	}
 	var obsolete bool
@@ -148,10 +207,10 @@ func checkClaim(ctx context.Context, tx pgx.Tx, u Upload) error {
 }
 
 func (s *Service) recordMedia(ctx context.Context, tx pgx.Tx, p Principal, u Upload) error {
-	if u.Source.ProjectID == "" || u.Size == 0 || !media(u.MIME) {
+	if !scopeOf(u.Source).Valid() || u.Size == 0 || !media(u.MIME) {
 		return nil
 	}
-	k := mediaKey{p.OrganizationID, p.SubjectID, u.Source.ProjectID, u.SHA256, u.Size}
+	k := mediaKey{p.OrganizationID, p.SubjectID, scopeOf(u.Source), u.SHA256, u.Size}
 	if err := k.touch(ctx, tx); err != nil {
 		return err
 	}
@@ -164,7 +223,7 @@ func (s *Service) recordMedia(ctx context.Context, tx pgx.Tx, p Principal, u Upl
 func (s *Service) findMedia(ctx context.Context, tx pgx.Tx, p Principal, k mediaKey, recentOnly bool) (MediaResult, error) {
 	if recentOnly {
 		var exists bool
-		if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM station.artifact_recent_media WHERE "+mediaWhere+")", k.args()...).Scan(&exists); err != nil {
+		if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM "+k.recent()+" WHERE "+k.where()+")", k.args()...).Scan(&exists); err != nil {
 			return MediaResult{}, err
 		}
 		if !exists {
@@ -174,8 +233,9 @@ func (s *Service) findMedia(ctx context.Context, tx pgx.Tx, p Principal, k media
 	// A legacy upload may be a private photo. Only a matching media request
 	// establishes that this import was registered through the general channel.
 	rows, err := tx.Query(ctx, `SELECT version_id::text FROM station.artifact_versions v
- WHERE organization_id=$1 AND created_by=$2 AND source->>'project_id'=$3 AND sha256=$4 AND size=$5
- AND (source->>'kind' <> 'user_import' OR EXISTS (
+ WHERE organization_id=$1 AND created_by=$2 AND source->>'`+k.column()+`'=$3 AND sha256=$4 AND size=$5
+ AND (source->>'world_draft_id' IS NULL OR source->>'kind'='user_import')
+ AND (source->>'world_draft_id' IS NOT NULL OR source->>'kind' <> 'user_import' OR EXISTS (
  `+generalImport+`
  WHERE u.version_id=v.version_id AND c.state='committed'))
  AND lower(mime) ~ '^(image|video|audio|model)/' LIMIT 2`, k.args()...)
@@ -200,17 +260,20 @@ func (s *Service) findMedia(ctx context.Context, tx pgx.Tx, p Principal, k media
 		return MediaResult{}, err
 	}
 	if recentOnly {
-		_, err = tx.Exec(ctx, "UPDATE station.artifact_recent_media SET touched_at=clock_timestamp() WHERE "+mediaWhere, k.args()...)
+		_, err = tx.Exec(ctx, "UPDATE "+k.recent()+" SET touched_at=clock_timestamp() WHERE "+k.where(), k.args()...)
 		return MediaHit(v), err
 	}
 	return MediaHit(v), k.touch(ctx, tx)
 }
 
 func (s *Service) LookupMedia(ctx context.Context, p Principal, project, sha string, size int64) (MediaResult, error) {
-	if !p.Valid() || !ValidID(project) || !hashPattern.MatchString(sha) || size <= 0 || size > s.maxSize {
+	return s.LookupScopedMedia(ctx, p, MediaScope{ProjectID: project}, sha, size)
+}
+func (s *Service) LookupScopedMedia(ctx context.Context, p Principal, scope MediaScope, sha string, size int64) (MediaResult, error) {
+	if !p.Valid() || !scope.Valid() || !hashPattern.MatchString(sha) || size <= 0 || size > s.maxSize {
 		return MediaResult{}, ErrInvalid
 	}
-	k := mediaKey{p.OrganizationID, p.SubjectID, project, sha, size}
+	k := mediaKey{p.OrganizationID, p.SubjectID, scope, sha, size}
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return MediaResult{}, err
@@ -227,7 +290,7 @@ func (s *Service) LookupMedia(ctx context.Context, p Principal, project, sha str
 }
 
 func (s *Service) PrepareMedia(ctx context.Context, p Principal, r PrepareRequest) (MediaResult, error) {
-	if !p.Valid() || !r.Valid(s.maxSize) || r.Source.Kind != "user_import" || !ValidID(r.Source.ProjectID) || r.ArtifactID != "" || !media(r.MIME) || r.Size <= 0 {
+	if !p.Valid() || !r.Valid(s.maxSize) || r.Source.Kind != "user_import" || !scopeOf(r.Source).Valid() || r.ArtifactID != "" || !media(r.MIME) || r.Size <= 0 {
 		return MediaResult{}, ErrInvalid
 	}
 	tx, err := s.db.Begin(ctx)
@@ -235,11 +298,17 @@ func (s *Service) PrepareMedia(ctx context.Context, p Principal, r PrepareReques
 		return MediaResult{}, err
 	}
 	defer rollback(tx)
-	k := mediaKey{p.OrganizationID, p.SubjectID, r.Source.ProjectID, r.SHA256, r.Size}
+	k := mediaKey{p.OrganizationID, p.SubjectID, scopeOf(r.Source), r.SHA256, r.Size}
 	if err = k.lock(ctx, tx); err != nil {
 		return MediaResult{}, err
 	}
-	digest, err := fingerprint(struct{ Media PrepareRequest }{r})
+	// World already persisted the original prepare intent in package recovery
+	// records. Preserve that fingerprint when a retry upgrades to prepare_media.
+	var intent any = struct{ Media PrepareRequest }{r}
+	if k.scope.WorldDraftID != "" {
+		intent = r
+	}
+	digest, err := fingerprint(intent)
 	if err != nil {
 		return MediaResult{}, err
 	}
@@ -262,7 +331,7 @@ func (s *Service) PrepareMedia(ctx context.Context, p Principal, r PrepareReques
 		if err != nil {
 			return MediaResult{}, err
 		}
-		if err = checkMediaAccess(ctx, tx, v, k.project); err != nil {
+		if err = checkMediaAccess(ctx, tx, v, k.scope, p); err != nil {
 			return MediaResult{}, err
 		}
 		if !sameMediaType(v.MIME, r.MIME) {
@@ -310,7 +379,7 @@ func (s *Service) prepareMediaLocked(ctx context.Context, tx pgx.Tx, p Principal
 		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM station.artifact_media_claims c
  JOIN station.artifact_uploads u USING(upload_id)
  JOIN station.artifact_versions v ON v.version_id=u.version_id
- WHERE c.organization_id=$1 AND c.created_by=$2 AND c.project_id=$3 AND c.sha256=$4 AND c.size=$5
+ WHERE c.organization_id=$1 AND c.created_by=$2 AND c.`+k.column()+`=$3 AND c.sha256=$4 AND c.size=$5
  AND c.state='committed' AND u.write_id<>$6)`, append(k.args(), r.WriteID)...).Scan(&duplicate); err != nil {
 			return MediaResult{}, err
 		}
@@ -322,9 +391,18 @@ func (s *Service) prepareMediaLocked(ctx context.Context, tx pgx.Tx, p Principal
 	if err != nil || result.Status != "miss" {
 		return result, err
 	}
+	// An interrupted pre-v6 draft has no lease yet. Adopt only the exact
+	// original request, under the digest lock. Never reactivate a superseded row.
+	if k.scope.WorldDraftID != "" && old.UploadID != "" {
+		_, err = tx.Exec(ctx, `INSERT INTO station.artifact_media_claims(organization_id,created_by,world_draft_id,sha256,size,upload_id)
+ VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING`, append(k.args(), old.UploadID)...)
+		if err != nil {
+			return MediaResult{}, err
+		}
+	}
 	var id string
 	var expired bool
-	err = tx.QueryRow(ctx, "SELECT upload_id::text,expires_at<=clock_timestamp() FROM station.artifact_media_claims WHERE "+mediaWhere+" AND state='active'", k.args()...).Scan(&id, &expired)
+	err = tx.QueryRow(ctx, "SELECT upload_id::text,expires_at<=clock_timestamp() FROM station.artifact_media_claims WHERE "+k.where()+" AND state='active'", k.args()...).Scan(&id, &expired)
 	if err == nil {
 		if id != old.UploadID && !expired {
 			return MediaResult{Status: "pending"}, nil
@@ -374,7 +452,7 @@ func (s *Service) prepareMediaLocked(ctx context.Context, tx pgx.Tx, p Principal
 	if err != nil {
 		return MediaResult{}, err
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO station.artifact_media_claims(organization_id,created_by,project_id,sha256,size,upload_id)
+	_, err = tx.Exec(ctx, `INSERT INTO station.artifact_media_claims(organization_id,created_by,`+k.column()+`,sha256,size,upload_id)
  VALUES($1,$2,$3,$4,$5,$6)`, append(k.args(), u.UploadID)...)
 	return MediaResult{Status: "prepared", UploadID: u.UploadID, ContentPath: u.ContentPath}, err
 }
@@ -385,8 +463,8 @@ func sameMediaType(a, b string) bool {
 	return ea == nil && eb == nil && ma == mb
 }
 
-func projectImport(src Source, mime string) bool {
-	return src.Kind == "user_import" && src.ProjectID != "" && media(mime)
+func scopedMediaImport(src Source, mime string) bool {
+	return src.Kind == "user_import" && scopeOf(src).Valid() && media(mime)
 }
 
 // Legacy clients can only consume an Upload belonging to their own write.
@@ -395,7 +473,7 @@ func (s *Service) prepareLegacyMedia(ctx context.Context, tx pgx.Tx, p Principal
 	if r.ArtifactID != "" || r.Size <= 0 {
 		return Upload{}, ErrInvalid
 	}
-	k := mediaKey{p.OrganizationID, p.SubjectID, r.Source.ProjectID, r.SHA256, r.Size}
+	k := mediaKey{p.OrganizationID, p.SubjectID, scopeOf(r.Source), r.SHA256, r.Size}
 	if err := k.lock(ctx, tx); err != nil {
 		return Upload{}, err
 	}
@@ -407,6 +485,20 @@ func (s *Service) prepareLegacyMedia(ctx context.Context, tx pgx.Tx, p Principal
 		return Upload{}, err
 	}
 	if reserved {
+		// An upgraded World write can still be queried by its original client.
+		// A hit-only key or a pending lease never conveys another upload handle.
+		if k.scope.WorldDraftID != "" {
+			u, err := scanUpload(tx.QueryRow(ctx, "SELECT "+uploadColumns+" FROM station.artifact_uploads WHERE organization_id=$1 AND created_by=$2 AND write_id=$3", k.org, k.subject, r.WriteID))
+			if err == nil && u.RequestHash == digest && u.State == "committed" {
+				if _, err = s.version(ctx, tx, k.org, u.VersionID); err != nil {
+					return Upload{}, err
+				}
+				return u, nil
+			}
+			if err != nil && !errors.Is(err, ErrNotFound) {
+				return Upload{}, err
+			}
+		}
 		return Upload{}, ErrConflict
 	}
 	result, err := s.prepareMediaLocked(ctx, tx, p, k, r, digest, true)

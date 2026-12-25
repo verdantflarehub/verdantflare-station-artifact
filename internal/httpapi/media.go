@@ -11,12 +11,20 @@ import (
 	"github.com/verdantflarehub/verdantflare-station-artifact/internal/strictjson"
 )
 
-type mediaScope struct {
-	ProjectID string `json:"project_id"`
+type mediaScope artifact.MediaScope
+
+func delegatedScope(r *http.Request) bool {
+	return len(r.Header.Values("X-Project-Id")) > 0 || len(r.Header.Values("X-World-Draft-Id")) > 0
 }
 
 func (m mediaScope) authorized(r *http.Request) bool {
-	return artifact.ValidID(m.ProjectID) && m.ProjectID == oneHeader(r, "X-Project-Id")
+	if !artifact.MediaScope(m).Valid() {
+		return false
+	}
+	if m.WorldDraftID != "" {
+		return len(r.Header.Values("X-Project-Id")) == 0 && oneHeader(r, "X-World-Draft-Id") == m.WorldDraftID
+	}
+	return len(r.Header.Values("X-World-Draft-Id")) == 0 && oneHeader(r, "X-Project-Id") == m.ProjectID
 }
 
 // Only trusted adapters may exchange the public ID for the internal ContentRef.
@@ -33,7 +41,7 @@ func (s *Server) resolveMedia(w http.ResponseWriter, r *http.Request) {
 		failure(w, r, artifact.ErrForbidden)
 		return
 	}
-	v, err := s.service.ResolveMedia(r.Context(), principal(r), req.ProjectID, req.ArtifactID)
+	v, err := s.service.ResolveScopedMedia(r.Context(), principal(r), artifact.MediaScope(req.mediaScope), req.ArtifactID)
 	result(w, r, v, err)
 }
 
@@ -70,9 +78,10 @@ func (s *Server) mediaCall(r *http.Request, op string, args []byte) (any, error)
 	case "read":
 		var in struct {
 			mediaScope
-			Mode       string `json:"mode"`
-			ArtifactID string `json:"artifact_id"`
-			RevisionID string `json:"revision_id"`
+			Mode                 string `json:"mode"`
+			ArtifactID           string `json:"artifact_id"`
+			RevisionID           string `json:"revision_id,omitempty"`
+			WorldDraftRevisionID string `json:"world_draft_revision_id,omitempty"`
 		}
 		if err := decode(&in); err != nil {
 			return nil, err
@@ -80,16 +89,17 @@ func (s *Server) mediaCall(r *http.Request, op string, args []byte) (any, error)
 		if !in.authorized(r) {
 			return nil, artifact.ErrForbidden
 		}
-		if !artifact.ValidID(in.RevisionID) || (in.Mode != "metadata" && in.Mode != "download") {
+		access := artifact.Access{ProjectID: in.ProjectID, RevisionID: in.RevisionID, WorldDraftID: in.WorldDraftID, WorldDraftRevisionID: in.WorldDraftRevisionID}
+		if !access.Valid() || (in.Mode != "metadata" && in.Mode != "download") {
 			return nil, artifact.ErrInvalid
 		}
-		v, err := s.service.ResolveMedia(ctx, p, in.ProjectID, in.ArtifactID)
+		v, err := s.service.ResolveScopedMedia(ctx, p, artifact.MediaScope(in.mediaScope), in.ArtifactID)
 		if err != nil {
 			return nil, err
 		}
 		result := artifact.MediaHit(v)
 		if in.Mode == "download" {
-			access := artifact.Access{ProjectID: in.ProjectID, RevisionID: in.RevisionID}
+
 			result.ContentPath = downloadContentPath(v.ContentRef, access)
 		}
 		return result, nil
@@ -109,7 +119,7 @@ func (s *Server) mediaCall(r *http.Request, op string, args []byte) (any, error)
 			if !in.authorized(r) {
 				return nil, artifact.ErrForbidden
 			}
-			v, err := s.service.ResolveMedia(ctx, p, in.ProjectID, in.ArtifactID)
+			v, err := s.service.ResolveScopedMedia(ctx, p, artifact.MediaScope(in.mediaScope), in.ArtifactID)
 			if err != nil {
 				return nil, err
 			}
@@ -126,7 +136,7 @@ func (s *Server) mediaCall(r *http.Request, op string, args []byte) (any, error)
 		if !in.authorized(r) {
 			return nil, artifact.ErrForbidden
 		}
-		return s.service.LookupMedia(ctx, p, in.ProjectID, in.SHA256, in.Size)
+		return s.service.LookupScopedMedia(ctx, p, artifact.MediaScope(in.mediaScope), in.SHA256, in.Size)
 	case "prepare_media":
 		var in struct {
 			mediaScope
@@ -145,7 +155,7 @@ func (s *Server) mediaCall(r *http.Request, op string, args []byte) (any, error)
 		if in.Mode != op {
 			return nil, artifact.ErrInvalid
 		}
-		return s.service.PrepareMedia(ctx, p, artifact.PrepareRequest{WriteID: in.WriteID, SHA256: in.SHA256, Size: in.Size, MIME: in.MIME, Source: artifact.Source{Kind: "user_import", ProjectID: in.ProjectID}})
+		return s.service.PrepareMedia(ctx, p, artifact.PrepareRequest{WriteID: in.WriteID, SHA256: in.SHA256, Size: in.Size, MIME: in.MIME, Source: artifact.Source{Kind: "user_import", ProjectID: in.ProjectID, WorldDraftID: in.WorldDraftID}})
 	case "commit_media":
 		var in struct {
 			mediaScope
@@ -161,7 +171,7 @@ func (s *Server) mediaCall(r *http.Request, op string, args []byte) (any, error)
 		if in.Mode != op {
 			return nil, artifact.ErrInvalid
 		}
-		return s.service.CommitMedia(ctx, p, in.ProjectID, in.UploadID)
+		return s.service.CommitScopedMedia(ctx, p, artifact.MediaScope(in.mediaScope), in.UploadID)
 	}
 	return nil, artifact.ErrInvalid
 }

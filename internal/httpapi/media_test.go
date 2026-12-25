@@ -16,6 +16,13 @@ import (
 )
 
 func TestMediaMCPRoundTrip(t *testing.T) {
+	t.Run("project", func(t *testing.T) { testMediaRoundTrip(t, "project_id", "revision_id", "X-Project-Id") })
+	t.Run("draft", func(t *testing.T) {
+		testMediaRoundTrip(t, "world_draft_id", "world_draft_revision_id", "X-World-Draft-Id")
+	})
+}
+
+func testMediaRoundTrip(t *testing.T, scopeKey, revisionKey, header string) {
 	ctx := context.Background()
 	db := testdb.New(t)
 	store, org, user, project := id(), id(), id(), id()
@@ -42,7 +49,7 @@ func TestMediaMCPRoundTrip(t *testing.T) {
 		r.Header.Set("Content-Type", "application/json")
 		r.Header.Set("X-User-Id", user)
 		r.Header.Set("X-Organization-Id", org)
-		r.Header.Set("X-Project-Id", scope)
+		r.Header.Set(header, scope)
 		r.Header.Set("X-Request-Id", id())
 		w := httptest.NewRecorder()
 		server.ServeHTTP(w, r)
@@ -73,13 +80,13 @@ func TestMediaMCPRoundTrip(t *testing.T) {
 	body := "sample original"
 	hash := sha256.Sum256([]byte(body))
 	sha := hex.EncodeToString(hash[:])
-	args := obj{"project_id": project, "sha256": sha, "size": len(body)}
+	args := obj{scopeKey: project, "sha256": sha, "size": len(body)}
 	if call("artifact.lookup", args, project, false)["status"] != "miss" {
 		t.Fatal("expected miss")
 	}
 	call("artifact.lookup", args, id(), true)
-	call("artifact.lookup", obj{"project_id": project, "artifact_id": id()}, project, true)
-	prepare := obj{"project_id": project, "mode": "prepare_media", "write_id": id(), "mime": "image/png", "sha256": sha, "size": len(body)}
+	call("artifact.lookup", obj{scopeKey: project, "artifact_id": id()}, project, true)
+	prepare := obj{scopeKey: project, "mode": "prepare_media", "write_id": id(), "mime": "image/png", "sha256": sha, "size": len(body)}
 	upload := call("artifact.write", prepare, project, false)
 	path, ok := upload["content_path"].(string)
 	if !ok || upload["status"] != "prepared" {
@@ -102,20 +109,20 @@ func TestMediaMCPRoundTrip(t *testing.T) {
 	if wrong := request("POST", "/v2/artifacts/uploads/"+upload["upload_id"].(string)+"/commit", "", id()); wrong.Code != 403 {
 		t.Fatal("wrong project commit", wrong.Code)
 	}
-	commit := obj{"project_id": project, "mode": "commit_media", "upload_id": upload["upload_id"]}
+	commit := obj{scopeKey: project, "mode": "commit_media", "upload_id": upload["upload_id"]}
 	call("artifact.write", commit, id(), true)
 	hit := call("artifact.write", commit, project, false)
 	global, ok := hit["artifact_id"].(string)
 	if !ok || !strings.HasPrefix(global, "vfa1_") {
 		t.Fatal(hit)
 	}
-	ref := obj{"project_id": project, "artifact_id": global}
+	ref := obj{scopeKey: project, "artifact_id": global}
 	for _, v := range []obj{hit, call("artifact.lookup", args, project, false), call("artifact.lookup", ref, project, false), call("artifact.write", commit, project, false), call("artifact.write", prepare, project, false)} {
 		if v["artifact_id"] != global || v["sha256"] != sha || len(v) != 5 {
 			t.Fatal(v)
 		}
 	}
-	read := obj{"artifact_id": global, "project_id": project, "revision_id": id(), "mode": "download"}
+	read := obj{"artifact_id": global, scopeKey: project, revisionKey: id(), "mode": "download"}
 	descriptor := call("artifact.read", read, project, false)
 	download, ok := descriptor["content_path"].(string)
 	if !ok || descriptor["artifact_id"] != global || descriptor["version_id"] != nil {
@@ -137,7 +144,7 @@ func TestMediaMCPRoundTrip(t *testing.T) {
 	args["artifact_id"] = global
 	call("artifact.lookup", args, project, true)
 	other := id()
-	call("artifact.lookup", obj{"project_id": other, "artifact_id": global}, other, true)
+	call("artifact.lookup", obj{scopeKey: other, "artifact_id": global}, other, true)
 	for path, fields := range map[string]obj{"lookup": ref, "prepare": prepare} {
 		raw, _ := json.Marshal(fields)
 		w := request("POST", "/v2/artifacts/media/"+path, string(raw), project)

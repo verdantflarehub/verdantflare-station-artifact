@@ -389,3 +389,102 @@ func TestMediaRegistryBoundaries(t *testing.T) {
 		t.Fatal("unexpected transfer")
 	}
 }
+
+func TestDraftMediaSeparateNamespace(t *testing.T) {
+	f := setup(t)
+	ctx := t.Context()
+	data := []byte("draft fixture")
+	projectReq := mediaRequest(t, f, data)
+	r := projectReq
+	r.Source = Source{Kind: "user_import", WorldDraftID: f.project}
+	r.WriteID = testID(t)
+	draft := scopeOf(r.Source)
+	a, err := f.s.PrepareMedia(ctx, f.p, r)
+	if err != nil || a.Status != "prepared" {
+		t.Fatal(a, err)
+	}
+	b, err := f.s.PrepareMedia(ctx, f.p, projectReq)
+	if err != nil || b.Status != "prepared" || b.UploadID == a.UploadID {
+		t.Fatal(b, err)
+	}
+	r.WriteID = testID(t)
+	if got, err := f.s.PrepareMedia(ctx, f.p, r); err != nil || got.Status != "pending" {
+		t.Fatal(got, err)
+	}
+	if _, err = f.s.Put(ctx, f.p, a.UploadID, bytes.NewReader(data)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.s.CommitMedia(ctx, f.p, f.project, a.UploadID); !errors.Is(err, ErrForbidden) {
+		t.Fatal(err)
+	}
+	hit, err := f.s.CommitScopedMedia(ctx, f.p, draft, a.UploadID)
+	if err != nil || hit.Status != "hit" {
+		t.Fatal(hit, err)
+	}
+	for _, other := range []MediaScope{{ProjectID: f.project}, {WorldDraftID: testID(t)}} {
+		if got, err := f.s.LookupScopedMedia(ctx, f.p, other, r.SHA256, r.Size); err != nil || got.Status != "miss" {
+			t.Fatal(other, got, err)
+		}
+		if _, err = f.s.ResolveScopedMedia(ctx, f.p, other, hit.ArtifactID); !errors.Is(err, ErrNotFound) {
+			t.Fatal(other, err)
+		}
+	}
+	guest := f.p
+	guest.SubjectID = f.guest
+	if _, err = f.s.ResolveScopedMedia(ctx, guest, draft, hit.ArtifactID); !errors.Is(err, ErrNotFound) {
+		t.Fatal(err)
+	}
+	if got, err := f.s.LookupScopedMedia(ctx, f.p, draft, r.SHA256, r.Size); err != nil || got != hit {
+		t.Fatal(got, err)
+	}
+	if _, err = f.db.Exec(ctx, "DELETE FROM station.artifact_recent_draft_media"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := f.s.PrepareMedia(ctx, f.p, r); err != nil || got != hit {
+		t.Fatal(got, err)
+	}
+	if count(t, f.db, "SELECT count(*) FROM station.artifact_versions") != 1 || count(t, f.db, "SELECT count(*) FROM station.artifact_uploads") != 2 {
+		t.Fatal("duplicate version or transfer")
+	}
+}
+
+func TestDraftMediaUpgradeRetry(t *testing.T) {
+	f := setup(t)
+	ctx := t.Context()
+	data := []byte("saved before upgrade")
+	r := mediaRequest(t, f, data)
+	r.Source = Source{Kind: "user_import", WorldDraftID: f.project}
+	u, err := f.s.Prepare(ctx, f.p, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.s.Put(ctx, f.p, u.UploadID, bytes.NewReader(data)); err != nil {
+		t.Fatal(err)
+	}
+	// Model the pre-v6 upload row after a lost PUT response.
+	if _, err = f.db.Exec(ctx, "DELETE FROM station.artifact_media_claims WHERE upload_id=$1", u.UploadID); err != nil {
+		t.Fatal(err)
+	}
+	changed := r
+	changed.Source.WorldDraftID = testID(t)
+	if _, err = f.s.PrepareMedia(ctx, f.p, changed); !errors.Is(err, ErrConflict) {
+		t.Fatal(err)
+	}
+	ready, err := f.s.PrepareMedia(ctx, f.p, r)
+	if err != nil || ready.Status != "ready" || ready.UploadID != u.UploadID {
+		t.Fatal(ready, err)
+	}
+	hit, err := f.s.CommitScopedMedia(ctx, f.p, scopeOf(r.Source), u.UploadID)
+	if err != nil || hit.ArtifactID != "vfa1_"+u.VersionID {
+		t.Fatal(hit, err)
+	}
+	if got, err := f.s.PrepareMedia(ctx, f.p, r); err != nil || got != hit {
+		t.Fatal(got, err)
+	}
+	if got, err := f.s.Prepare(ctx, f.p, r); err != nil || got.UploadID != u.UploadID || got.State != "committed" {
+		t.Fatal(got, err)
+	}
+	if count(t, f.db, "SELECT count(*) FROM station.artifact_uploads") != 1 || count(t, f.db, "SELECT count(*) FROM station.artifact_versions") != 1 {
+		t.Fatal("duplicate after upgrade")
+	}
+}

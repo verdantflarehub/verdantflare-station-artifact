@@ -74,6 +74,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		failure(w, r, artifact.ErrForbidden)
 		return
 	}
+	if oneHeader(r, "X-Studio-Client") == "1" {
+		r = r.WithContext(artifact.WithStudioClient(r.Context(), oneHeader(r, "X-World-Draft-Id")))
+	}
 	w.Header().Set("X-Request-Id", p.RequestID)
 	if r.Header.Get("Content-Encoding") != "" && r.Header.Get("Content-Encoding") != "identity" {
 		failure(w, r, artifact.ErrInvalid)
@@ -87,14 +90,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(r.URL.Path, "/v2/artifacts/uploads/") {
 		// Trusted backend clients may use the legacy unscoped endpoint.
 		// If delegated project context is supplied, bind every transfer to it.
-		if len(r.Header.Values("X-Project-Id")) > 0 {
+		if delegatedScope(r) {
 			parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/v2/artifacts/uploads/"), "/")
 			u, err := s.service.Upload(r.Context(), p, parts[0])
 			if err != nil {
 				failure(w, r, err)
 				return
 			}
-			if !(mediaScope{ProjectID: u.Source.ProjectID}).authorized(r) {
+			if !(mediaScope{ProjectID: u.Source.ProjectID, WorldDraftID: u.Source.WorldDraftID}).authorized(r) {
 				failure(w, r, artifact.ErrForbidden)
 				return
 			}
@@ -213,7 +216,7 @@ func query(r *http.Request) (artifact.ContentRef, artifact.Access, error) {
 	}
 	ref := artifact.ContentRef{StoreID: q.Get("store_id"), ArtifactID: q.Get("artifact_id"), VersionID: r.PathValue("version")}
 	a := artifact.Access{ProjectID: q.Get("project_id"), RevisionID: q.Get("project_revision_id"), AssetID: q.Get("asset_id"), AssetVersionID: q.Get("asset_version_id"), WorldDraftID: q.Get("world_draft_id"), WorldDraftRevisionID: q.Get("world_draft_revision_id")}
-	if len(r.Header.Values("X-Project-Id")) > 0 && !(mediaScope{ProjectID: a.ProjectID}).authorized(r) {
+	if delegatedScope(r) && !(mediaScope{ProjectID: a.ProjectID, WorldDraftID: a.WorldDraftID}).authorized(r) {
 		return ref, a, artifact.ErrForbidden
 	}
 	if !ref.Valid() || !a.Valid() {
@@ -226,10 +229,10 @@ func query(r *http.Request) (artifact.ContentRef, artifact.Access, error) {
 // Without this header, legacy ContentRef access may name a different project
 // whose published revision the gateway has independently authorized.
 func (s *Server) checkScopedRead(r *http.Request, ref artifact.ContentRef, a artifact.Access) error {
-	if len(r.Header.Values("X-Project-Id")) == 0 {
+	if !delegatedScope(r) {
 		return nil
 	}
-	v, err := s.service.ResolveMedia(r.Context(), principal(r), a.ProjectID, "vfa1_"+ref.VersionID)
+	v, err := s.service.ResolveScopedMedia(r.Context(), principal(r), artifact.MediaScope{ProjectID: a.ProjectID, WorldDraftID: a.WorldDraftID}, "vfa1_"+ref.VersionID)
 	if err != nil {
 		return err
 	}

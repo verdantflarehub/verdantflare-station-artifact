@@ -626,13 +626,73 @@
               "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
             }
           }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "mode",
+            "world_draft_id",
+            "write_id",
+            "sha256",
+            "size",
+            "mime"
+          ],
+          "properties": {
+            "mode": {
+              "const": "prepare_media"
+            },
+            "world_draft_id": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+            },
+            "write_id": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+            },
+            "sha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "size": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "mime": {
+              "type": "string",
+              "maxLength": 256,
+              "pattern": "^([iI][mM][aA][gG][eE]|[aA][uU][dD][iI][oO]|[vV][iI][dD][eE][oO]|[mM][oO][dD][eE][lL])/[^\\s;/]+(?:;[^\\r\\n]+)?$"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "mode",
+            "world_draft_id",
+            "upload_id"
+          ],
+          "properties": {
+            "mode": {
+              "const": "commit_media"
+            },
+            "world_draft_id": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+            },
+            "upload_id": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+            }
+          }
         }
       ]
     }
   },
   {
     "name": "artifact.read",
-    "description": "Read a fixed artifact_id in an authorized project revision. Download only through the returned controlled path. Legacy content_ref reads remain available.",
+    "description": "Read a fixed artifact_id in an authorized project or World draft revision. Download only through the returned controlled path. Legacy content_ref reads remain available.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "title": "ArtifactReadRequest",
@@ -744,6 +804,14 @@
         "revision_id": {
           "type": "string",
           "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "world_draft_id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "world_draft_revision_id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
         }
       },
       "oneOf": [
@@ -766,6 +834,16 @@
               {
                 "required": [
                   "revision_id"
+                ]
+              },
+              {
+                "required": [
+                  "world_draft_id"
+                ]
+              },
+              {
+                "required": [
+                  "world_draft_revision_id"
                 ]
               }
             ]
@@ -795,6 +873,55 @@
               {
                 "required": [
                   "access"
+                ]
+              },
+              {
+                "required": [
+                  "world_draft_id"
+                ]
+              },
+              {
+                "required": [
+                  "world_draft_revision_id"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "required": [
+            "artifact_id",
+            "world_draft_id",
+            "world_draft_revision_id"
+          ],
+          "properties": {
+            "mode": {
+              "enum": [
+                "metadata",
+                "download"
+              ]
+            }
+          },
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "content_ref"
+                ]
+              },
+              {
+                "required": [
+                  "access"
+                ]
+              },
+              {
+                "required": [
+                  "project_id"
+                ]
+              },
+              {
+                "required": [
+                  "revision_id"
                 ]
               }
             ]
@@ -958,7 +1085,7 @@
   },
   {
     "name": "artifact.lookup",
-    "description": "Resolve a fixed media ID or check SHA-256 and size within an authorized project before uploading. Never upload on error or ambiguity.",
+    "description": "Resolve a fixed media ID or check SHA-256 and size within an authorized project or World draft before uploading. Never upload on error or ambiguity.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "title": "ArtifactLookupRequest",
@@ -992,6 +1119,47 @@
           ],
           "properties": {
             "project_id": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+            },
+            "sha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "size": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "world_draft_id",
+            "artifact_id"
+          ],
+          "properties": {
+            "world_draft_id": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+            },
+            "artifact_id": {
+              "type": "string",
+              "pattern": "^vfa1_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "world_draft_id",
+            "sha256",
+            "size"
+          ],
+          "properties": {
+            "world_draft_id": {
               "type": "string",
               "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
             },
