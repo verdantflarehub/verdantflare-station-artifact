@@ -35,8 +35,12 @@ type compiledScopedToken struct {
 // ParseWorldMCPCallerFromEnv loads the optional world-mcp Artifact caller
 // digests from environment variables with <= 24h rotation window validation.
 func ParseWorldMCPCallerFromEnv(getenv func(string) string, primaryServiceToken string, now time.Time) (*ScopedCaller, error) {
-	primaryHex := strings.ToLower(strings.TrimSpace(getenv("ARTIFACT_WORLD_MCP_TOKEN_SHA256")))
-	prevHex := strings.ToLower(strings.TrimSpace(getenv("ARTIFACT_WORLD_MCP_PREVIOUS_TOKEN_SHA256")))
+	return parseCaller(getenv, primaryServiceToken, now, "world-mcp", "ARTIFACT_WORLD_MCP_")
+}
+
+func parseCaller(getenv func(string) string, primaryServiceToken string, now time.Time, name, prefix string) (*ScopedCaller, error) {
+	primaryHex := strings.ToLower(strings.TrimSpace(getenv(prefix + "TOKEN_SHA256")))
+	prevHex := strings.ToLower(strings.TrimSpace(getenv(prefix + "PREVIOUS_TOKEN_SHA256")))
 	if primaryHex == "" && prevHex == "" {
 		return nil, nil
 	}
@@ -49,45 +53,46 @@ func ParseWorldMCPCallerFromEnv(getenv func(string) string, primaryServiceToken 
 			return nil
 		}
 		if len(hexStr) != 64 {
-			return errors.New("world-mcp artifact token sha256 must be 64 lowercase hex chars")
+			return errors.New(name + " artifact token sha256 must be 64 lowercase hex chars")
 		}
 		if _, err := hex.DecodeString(hexStr); err != nil {
-			return errors.New("world-mcp artifact token sha256 invalid hex")
+			return errors.New(name + " artifact token sha256 invalid hex")
 		}
 		if hexStr == primaryTokenHex {
-			return errors.New("world-mcp artifact token must not share ARTIFACT_SERVICE_TOKEN")
+			return errors.New(name + " artifact token must not share ARTIFACT_SERVICE_TOKEN")
 		}
 		var exp *time.Time
 		if rawExp := strings.TrimSpace(getenv(expEnv)); rawExp != "" {
 			parsed, err := time.Parse(time.RFC3339, rawExp)
 			if err != nil {
-				return errors.New("invalid world-mcp artifact token expiry")
+				return errors.New("invalid " + name + " artifact token expiry")
 			}
 			utc := parsed.UTC()
 			if isPrevious && utc.Sub(now.UTC()) > MaxCallerRotationWindow {
-				return errors.New("world-mcp artifact rotation window exceeds 24h")
+				return errors.New(name + " artifact rotation window exceeds 24h")
 			}
 			exp = &utc
 		}
 		tokens = append(tokens, ScopedCallerToken{SHA256: hexStr, ExpiresAt: exp})
 		return nil
 	}
-	if err := parseOne(primaryHex, "ARTIFACT_WORLD_MCP_TOKEN_EXPIRES_AT", false); err != nil {
+	if err := parseOne(primaryHex, prefix+"TOKEN_EXPIRES_AT", false); err != nil {
 		return nil, err
 	}
-	if err := parseOne(prevHex, "ARTIFACT_WORLD_MCP_PREVIOUS_TOKEN_EXPIRES_AT", true); err != nil {
+	if err := parseOne(prevHex, prefix+"PREVIOUS_TOKEN_EXPIRES_AT", true); err != nil {
 		return nil, err
 	}
 	if len(tokens) == 0 {
 		return nil, nil
 	}
-	return &ScopedCaller{Name: "world-mcp", Tokens: tokens}, nil
+	return &ScopedCaller{Name: name, Tokens: tokens}, nil
 }
 
 // WithScopedCallers registers independent service callers (such as world-mcp)
 // constrained to exact method/path patterns per design section 7.1.
 func (s *Server) WithScopedCallers(primaryServiceToken string, callers []ScopedCaller) error {
 	primaryRawSum := sha256.Sum256([]byte(primaryServiceToken))
+	seen := map[[32]byte]bool{}
 	compiled := make([]compiledScopedCaller, 0, len(callers))
 	for _, c := range callers {
 		if strings.TrimSpace(c.Name) == "" || len(c.Tokens) == 0 || len(c.Tokens) > 2 {
@@ -104,6 +109,10 @@ func (s *Server) WithScopedCallers(primaryServiceToken string, callers []ScopedC
 			if subtle.ConstantTimeCompare(sum[:], primaryRawSum[:]) == 1 {
 				return errors.New("scoped caller token cannot equal primary token")
 			}
+			if seen[sum] {
+				return errors.New("duplicate scoped credential")
+			}
+			seen[sum] = true
 			cc.tokens = append(cc.tokens, compiledScopedToken{digest: sum, expiresAt: tok.ExpiresAt})
 		}
 		compiled = append(compiled, cc)
@@ -126,6 +135,9 @@ func (s *Server) authorizeScopedCaller(authHeader, method, path string, now time
 			if subtle.ConstantTimeCompare(sum[:], tok.digest[:]) == 1 {
 				if tok.expiresAt != nil && !now.Before(*tok.expiresAt) {
 					return false
+				}
+				if strings.HasPrefix(path, photoBase) {
+					return c.name == photoRoute(method, path)
 				}
 				if c.name == "world-mcp" {
 					return matchWorldMCPArtifactRoute(method, path)

@@ -71,7 +71,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	authHeader := oneHeader(r, "Authorization")
 	actual := sha256.Sum256([]byte(authHeader))
 	primaryOK := subtle.ConstantTimeCompare(actual[:], s.token[:]) == 1
-	if !p.Valid() || (!primaryOK && !s.authorizeScopedCaller(authHeader, r.Method, r.URL.Path, time.Now().UTC())) {
+	photo := strings.HasPrefix(r.URL.Path, photoBase)
+	if !p.Valid() || ((!primaryOK || photo) && !s.authorizeScopedCaller(authHeader, r.Method, r.URL.Path, time.Now().UTC())) {
 		failure(w, r, artifact.ErrForbidden)
 		return
 	}
@@ -81,6 +82,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Request-Id", p.RequestID)
 	if r.Header.Get("Content-Encoding") != "" && r.Header.Get("Content-Encoding") != "identity" {
 		failure(w, r, artifact.ErrInvalid)
+		return
+	}
+	if photo {
+		s.photo(w, r, p)
 		return
 	}
 	// Only content lookup and deletion endpoints accept query parameters.
