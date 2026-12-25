@@ -36,6 +36,7 @@ func New(service *artifact.Service, token string) (*Server, error) {
 	s := &Server{service: service, token: sha256.Sum256([]byte("Bearer " + token)), mux: http.NewServeMux(), uploads: http.NewServeMux()}
 	s.mux.HandleFunc("/mcp", s.mcp)
 	s.mux.HandleFunc("POST /v2/artifacts/media/resolve", s.resolveMedia)
+	s.mux.HandleFunc("GET /v2/artifacts/media/{mediaID}/content", s.projectMediaContent)
 	s.mux.HandleFunc("POST /v2/artifacts/media/lookup", s.mediaOperation)
 	s.mux.HandleFunc("POST /v2/artifacts/media/prepare", s.mediaOperation)
 	s.mux.HandleFunc("POST /v2/artifacts/uploads", s.prepare)
@@ -268,6 +269,10 @@ func (s *Server) content(w http.ResponseWriter, r *http.Request) {
 		failure(w, r, err)
 		return
 	}
+	s.streamContent(w, r, ref, a)
+}
+
+func (s *Server) streamContent(w http.ResponseWriter, r *http.Request, ref artifact.ContentRef, a artifact.Access) {
 	v, f, err := s.service.Open(r.Context(), principal(r), ref, a)
 	if err != nil {
 		failure(w, r, err)

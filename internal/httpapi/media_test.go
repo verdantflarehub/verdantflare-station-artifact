@@ -49,7 +49,12 @@ func testMediaRoundTrip(t *testing.T, scopeKey, revisionKey, header string) {
 		r.Header.Set("Content-Type", "application/json")
 		r.Header.Set("X-User-Id", user)
 		r.Header.Set("X-Organization-Id", org)
-		r.Header.Set(header, scope)
+		if scope == "studio" {
+			r.Header.Set(header, project)
+			r.Header.Set("X-Studio-Client", "1")
+		} else {
+			r.Header.Set(header, scope)
+		}
 		r.Header.Set("X-Request-Id", id())
 		w := httptest.NewRecorder()
 		server.ServeHTTP(w, r)
@@ -115,6 +120,23 @@ func testMediaRoundTrip(t *testing.T, scopeKey, revisionKey, header string) {
 	global, ok := hit["artifact_id"].(string)
 	if !ok || !strings.HasPrefix(global, "vfa1_") {
 		t.Fatal(hit)
+	}
+	direct := "/v2/artifacts/media/" + global + "/content"
+	content := request("GET", direct, "", project)
+	if scopeKey == "project_id" {
+		if content.Code != 200 || content.Body.String() != body {
+			t.Fatal("project service content", content.Code)
+		}
+	} else if content.Code != 403 {
+		t.Fatal("draft content", content.Code)
+	}
+	for _, scope := range []string{"", id(), "studio"} {
+		if got := request("GET", direct, "", scope); got.Code < 400 {
+			t.Fatal("scope bypass", scope)
+		}
+	}
+	if got := request("GET", direct+"?project_id="+project, "", project); got.Code < 400 {
+		t.Fatal("unexpected query")
 	}
 	ref := obj{scopeKey: project, "artifact_id": global}
 	for _, v := range []obj{hit, call("artifact.lookup", args, project, false), call("artifact.lookup", ref, project, false), call("artifact.write", commit, project, false), call("artifact.write", prepare, project, false)} {

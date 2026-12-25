@@ -175,3 +175,22 @@ func (s *Server) mediaCall(r *http.Request, op string, args []byte) (any, error)
 	}
 	return nil, artifact.ErrInvalid
 }
+
+// projectMediaContent is for authorized backend consumers before a project
+// revision exists. It cannot resolve a caller-provided legacy ContentRef.
+func (s *Server) projectMediaContent(w http.ResponseWriter, r *http.Request) {
+	if !empty(w, r) {
+		return
+	}
+	scope := mediaScope{ProjectID: oneHeader(r, "X-Project-Id")}
+	if r.Method != "GET" || r.URL.RawQuery != "" || r.URL.ForceQuery || len(r.Header.Values("X-Studio-Client")) != 0 || !scope.authorized(r) {
+		failure(w, r, artifact.ErrForbidden)
+		return
+	}
+	v, err := s.service.ResolveMedia(r.Context(), principal(r), scope.ProjectID, r.PathValue("mediaID"))
+	if err != nil {
+		failure(w, r, err)
+		return
+	}
+	s.streamContent(w, r, v.ContentRef, artifact.Access{})
+}
