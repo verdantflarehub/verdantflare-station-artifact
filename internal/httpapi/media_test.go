@@ -147,6 +147,42 @@ func testMediaRoundTrip(t *testing.T, scopeKey, revisionKey, header string) {
 			}
 		}
 		post(lookup, project, 200)
+		if events() != beforeQuote {
+			t.Fatal("lookup quote wrote an audit event")
+		}
+		wav := "test-metadata-only"
+		hash := sha256.Sum256([]byte(wav))
+		digest := hex.EncodeToString(hash[:])
+		prepared := call("artifact.write", obj{"project_id": project, "mode": "prepare_media", "write_id": id(), "mime": "audio/wav", "sha256": digest, "size": len(wav)}, project, false)
+		if w := request("PUT", prepared["content_path"].(string), wav, project); w.Code != 200 {
+			t.Fatal(w.Code)
+		}
+		saved := call("artifact.write", obj{"project_id": project, "mode": "commit_media", "upload_id": prepared["upload_id"]}, project, false)
+		audio := obj{"project_id": project, "artifact_id": saved["artifact_id"], "personal_audio_sha256": digest}
+		input := obj{"tool": "artifact.lookup", "arguments": audio}
+		beforeQuote = events()
+		for i := 0; i < 2; i++ {
+			data, _ := json.Marshal(input)
+			response := request("POST", "/v2/artifacts/media/budget", string(data), project)
+			var reply obj
+			if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &reply) != nil || reply["basis"].(obj)["mode"] != "personal_audio" || strings.Contains(response.Body.String(), digest) {
+				t.Fatal("unexpected audio quote", response.Code)
+			}
+		}
+		call("artifact.budget", input, project, true)
+		owner := user
+		user = id()
+		post(input, project, 403)
+		user = owner
+		audio["personal_audio_sha256"] = strings.Repeat("a", 64)
+		post(input, project, 403)
+		audio["personal_audio_sha256"] = nil
+		post(input, project, 400)
+		audio["artifact_id"], audio["personal_audio_sha256"] = global, sha
+		post(input, project, 403)
+		if events() != beforeQuote {
+			t.Fatal("audio quote wrote an audit event")
+		}
 		post(lookup, id(), 400)
 		post(obj{"tool": "artifact.delete", "arguments": obj{}}, project, 400)
 		post(obj{"tool": "artifact.read", "arguments": obj{"mode": "download", "access": obj{"project_id": project}}}, project, 400)

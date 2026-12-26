@@ -41,6 +41,21 @@ func (s *Service) QuoteMedia(ctx context.Context, p Principal, scope MediaScope,
 	v, err = s.resolve(ctx, p, v.ContentRef, Access{})
 	return v.Size, v.MIME, err
 }
+
+// QuotePersonalAudio checks the private import without opening the WAV or
+// recording version.read. Only the authenticated business listener uses it.
+func (s *Service) QuotePersonalAudio(ctx context.Context, p Principal, project, id, digest string) (int64, error) {
+	v, err := s.scopedVersion(ctx, p, MediaScope{ProjectID: project}, id)
+	if err != nil {
+		return 0, err
+	}
+	if v.CreatedBy != p.SubjectID || v.Source != (Source{Kind: "user_import", ProjectID: project}) ||
+		v.SHA256 != digest || v.MIME != "audio/wav" || v.Size <= 0 || v.Size > 2<<20 {
+		return 0, ErrForbidden
+	}
+	return v.Size, nil
+}
+
 func (s *Service) QuoteUpload(ctx context.Context, p Principal, scope MediaScope, id string) (int64, error) {
 	u, err := s.Upload(ctx, p, id)
 	if err != nil {

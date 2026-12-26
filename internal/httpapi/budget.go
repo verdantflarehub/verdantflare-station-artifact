@@ -239,6 +239,21 @@ func (s *Server) mediaBudget(w http.ResponseWriter, r *http.Request) {
 	switch in.Tool {
 	case "artifact.lookup":
 		id, _ := a["artifact_id"].(string)
+		if digest, exists := a["personal_audio_sha256"]; exists {
+			sha, ok := digest.(string)
+			if len(a) != 3 || id == "" || a["project_id"] != project || !ok || len(sha) != 64 || strings.Trim(sha, "0123456789abcdef") != "" {
+				failure(w, r, artifact.ErrInvalid)
+				return
+			}
+			size, err := s.service.QuotePersonalAudio(r.Context(), principal(r), project, id, sha)
+			if err != nil {
+				failure(w, r, err)
+				return
+			}
+			basis := map[string]any{"operation": "lookup", "mode": "personal_audio", "count": 1, "size_bytes": size, "mime": "audio/wav"}
+			output(w, http.StatusOK, map[string]any{"tool": in.Tool, "estimated_at": time.Now().UTC().Format(time.RFC3339Nano), "basis": basis, "status": "free", "items": []any{}, "reason": nil, "points": nil})
+			return
+		}
 		if len(a) != 2 || id == "" || a["project_id"] != project {
 			failure(w, r, artifact.ErrInvalid)
 			return
