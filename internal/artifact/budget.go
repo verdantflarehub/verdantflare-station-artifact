@@ -19,13 +19,13 @@ func (s *Service) QuoteVersion(ctx context.Context, p Principal, ref ContentRef,
 	}
 	return v.Size, v.MIME, nil
 }
-func (s *Service) QuoteMedia(ctx context.Context, p Principal, scope MediaScope, id string) (int64, error) {
+func (s *Service) QuoteMedia(ctx context.Context, p Principal, scope MediaScope, id string) (int64, string, error) {
 	v, err := s.scopedVersion(ctx, p, scope, id)
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	v, err = s.resolve(ctx, p, v.ContentRef, Access{})
-	return v.Size, err
+	return v.Size, v.MIME, err
 }
 func (s *Service) QuoteUpload(ctx context.Context, p Principal, scope MediaScope, id string) (int64, error) {
 	u, err := s.Upload(ctx, p, id)

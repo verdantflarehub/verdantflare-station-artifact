@@ -16,7 +16,7 @@ import (
 func controlField(a map[string]any) string {
 	for k := range a {
 		switch strings.ToLower(strings.ReplaceAll(k, "_", "")) {
-		case "budget", "budgetlimit", "budgetunit", "priceceiling", "costlimit", "maxcost", "maxprice", "points", "platformpoints", "quoteid":
+		case "budget", "budgetlimit", "budgetunit", "budgetpercall", "totalbudget", "priceceiling", "costlimit", "maxcost", "maxprice", "points", "platformpoints", "quoteid":
 			return k
 		}
 	}
@@ -24,6 +24,9 @@ func controlField(a map[string]any) string {
 }
 func budgetError(w http.ResponseWriter, r mcprpc.Request, code, field string) {
 	v := map[string]string{"code": code, "field": field}
+	if code == "unsupported_parameter" {
+		v["message"] = "Update the client and use artifact.budget before execution."
+	}
 	b, _ := json.Marshal(v)
 	mcprpc.Result(w, r, map[string]any{"content": []map[string]string{{"type": "text", "text": string(b)}}, "structuredContent": v, "isError": true})
 }
@@ -38,6 +41,7 @@ func (s *Server) quote(r *http.Request, name string, a map[string]any) (any, err
 	}
 	decode := func(v any) bool { return strictjson.Decode(bytes.NewReader(raw), maxJSON, v) == nil }
 	var size int64
+	var mediaMIME string
 	mode, _ := a["mode"].(string)
 	switch name {
 	case "artifact.lookup", "artifact.read":
@@ -66,7 +70,7 @@ func (s *Server) quote(r *http.Request, name string, a map[string]any) (any, err
 				return nil, artifact.ErrInvalid
 			}
 			if hasID {
-				size, err = s.service.QuoteMedia(ctx, p, artifact.MediaScope(in.mediaScope), in.ID)
+				size, mediaMIME, err = s.service.QuoteMedia(ctx, p, artifact.MediaScope(in.mediaScope), in.ID)
 			} else {
 				size = in.Size
 			}
@@ -200,6 +204,9 @@ func (s *Server) quote(r *http.Request, name string, a map[string]any) (any, err
 		return nil, err
 	}
 	basis := map[string]any{"count": 1, "size_bytes": size, "operation": strings.TrimPrefix(name, "artifact.")}
+	if mediaMIME != "" && name == "artifact.lookup" {
+		basis["mime"] = mediaMIME
+	}
 	if mode != "" {
 		basis["mode"] = mode
 	}

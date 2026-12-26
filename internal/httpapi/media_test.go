@@ -121,6 +121,44 @@ func testMediaRoundTrip(t *testing.T, scopeKey, revisionKey, header string) {
 	if !ok || !strings.HasPrefix(global, "vfa1_") {
 		t.Fatal(hit)
 	}
+	events := func() int {
+		t.Helper()
+		var n int
+		if err := db.QueryRow(ctx, "SELECT count(*) FROM station.artifact_events").Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	beforeQuote := events()
+	lookup := obj{"tool": "artifact.lookup", "arguments": obj{scopeKey: project, "artifact_id": global}}
+	for i := 0; i < 2; i++ {
+		quote := call("artifact.budget", lookup, project, false)
+		basis, _ := quote["basis"].(obj)
+		if quote["status"] != "free" || basis["size_bytes"] != float64(len(body)) || basis["mime"] != "image/png" || len(basis) != 4 {
+			t.Fatal("wrong quote metadata", quote)
+		}
+	}
+	call("artifact.budget", lookup, id(), true)
+	wrongScope := id()
+	call("artifact.budget", obj{"tool": "artifact.lookup", "arguments": obj{scopeKey: wrongScope, "artifact_id": global}}, wrongScope, true)
+	for _, key := range []string{"budget_limit", "budget_unit", "budget_per_call", "total_budget", "price_ceiling", "points", "platform_points"} {
+		for _, tc := range []struct {
+			name  string
+			args  obj
+			field string
+		}{
+			{"artifact.lookup", obj{scopeKey: project, "artifact_id": global, key: nil}, key},
+			{"artifact.budget", obj{"tool": "artifact.lookup", "arguments": obj{scopeKey: project, "artifact_id": global, key: nil}}, "arguments." + key},
+		} {
+			rejected := call(tc.name, tc.args, project, true)
+			if rejected["code"] != "unsupported_parameter" || rejected["field"] != tc.field || rejected["message"] == nil {
+				t.Fatal("legacy control not identified", key, rejected)
+			}
+		}
+	}
+	if events() != beforeQuote {
+		t.Fatal("quote wrote an audit event")
+	}
 	direct := "/v2/artifacts/media/" + global + "/content"
 	content := request("GET", direct, "", project)
 	if scopeKey == "project_id" {
@@ -180,7 +218,11 @@ func testMediaRoundTrip(t *testing.T, scopeKey, revisionKey, header string) {
 		}
 	}
 	raw, _ := json.Marshal(ref)
+	beforeResolve := events()
 	w := request("POST", "/v2/artifacts/media/resolve", string(raw), project)
+	if events() != beforeResolve+1 {
+		t.Fatal("normal media resolution lost its audit event")
+	}
 	var version artifact.Version
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &version) != nil || !version.ContentRef.Valid() || version.MediaID() != global {
 		t.Fatal(w.Code, w.Body)
