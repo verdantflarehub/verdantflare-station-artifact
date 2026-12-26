@@ -44,6 +44,7 @@ func New(service *artifact.Service, token string) (*Server, error) {
 	s.mux.HandleFunc("POST /v2/artifacts/uploads", s.prepare)
 	s.mux.HandleFunc("POST /v2/artifacts/generation-originals", s.prepareOriginal)
 	s.uploads.HandleFunc("GET /v2/artifacts/uploads/{upload}", s.upload)
+	s.uploads.HandleFunc("GET /v2/artifacts/uploads/{upload}/scope", s.uploadScope)
 	s.uploads.HandleFunc("PUT /v2/artifacts/uploads/{upload}/content", s.put)
 	s.uploads.HandleFunc("POST /v2/artifacts/uploads/{upload}/commit", s.commit)
 	s.mux.HandleFunc("GET /v2/artifacts/{version}", s.get)
@@ -200,6 +201,34 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 	u, err := s.service.Upload(r.Context(), principal(r), r.PathValue("upload"))
 	result(w, r, u, err)
 }
+
+// uploadScope lets the trusted gateway recover the original grant target
+// without accepting scope from a public PUT or exposing the storage record.
+func (s *Server) uploadScope(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet || r.URL.RawPath != "" || r.URL.ForceQuery || delegatedScope(r) || len(r.Header.Values("X-Studio-Client")) != 0 {
+		failure(w, r, artifact.ErrForbidden)
+		return
+	}
+	if !empty(w, r) {
+		return
+	}
+	u, err := s.service.Upload(r.Context(), principal(r), r.PathValue("upload"))
+	if err != nil {
+		failure(w, r, err)
+		return
+	}
+	scope := artifact.MediaScope{ProjectID: u.Source.ProjectID, WorldDraftID: u.Source.WorldDraftID}
+	if !scope.Valid() || (u.Source.Kind != "user_import" && u.Source.Kind != "user_edit") {
+		failure(w, r, artifact.ErrForbidden)
+		return
+	}
+	output(w, 200, struct {
+		artifact.MediaScope
+		UploadID string `json:"upload_id"`
+		Size     int64  `json:"size"`
+	}{scope, u.UploadID, u.Size})
+}
+
 func (s *Server) put(w http.ResponseWriter, r *http.Request) {
 	u, err := s.service.Put(r.Context(), principal(r), r.PathValue("upload"), r.Body)
 	result(w, r, u, err)

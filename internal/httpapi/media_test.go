@@ -52,7 +52,7 @@ func testMediaRoundTrip(t *testing.T, scopeKey, revisionKey, header string) {
 		if scope == "studio" {
 			r.Header.Set(header, project)
 			r.Header.Set("X-Studio-Client", "1")
-		} else {
+		} else if scope != "" {
 			r.Header.Set(header, scope)
 		}
 		r.Header.Set("X-Request-Id", id())
@@ -96,6 +96,15 @@ func testMediaRoundTrip(t *testing.T, scopeKey, revisionKey, header string) {
 	path, ok := upload["content_path"].(string)
 	if !ok || upload["status"] != "prepared" {
 		t.Fatal(upload)
+	}
+	scopePath := strings.TrimSuffix(path, "/content") + "/scope"
+	var got obj
+	response := request("GET", scopePath, "", "")
+	if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &got) != nil || len(got) != 3 || got[scopeKey] != project || got["upload_id"] != upload["upload_id"] || got["size"] != float64(len(body)) {
+		t.Fatal("wrong scope receipt", response.Code, got)
+	}
+	if request("GET", scopePath, "", "studio").Code != 403 {
+		t.Fatal("client queried private upload scope")
 	}
 	if wrong := request("PUT", path, body, id()); wrong.Code != 403 {
 		t.Fatal("wrong project PUT", wrong.Code)
