@@ -276,6 +276,21 @@ func testMediaRoundTrip(t *testing.T, scopeKey, revisionKey, header string) {
 	}
 	raw, _ := json.Marshal(ref)
 	beforeResolve := events()
+	const probe = "/v2/artifacts/media/budget-ref"
+	quoted := request("POST", probe, string(raw), project)
+	var refs map[string]artifact.ContentRef
+	if quoted.Code != 200 || json.Unmarshal(quoted.Body.Bytes(), &refs) != nil || len(refs) != 1 || !refs["content_ref"].Valid() || "vfa1_"+refs["content_ref"].VersionID != global {
+		t.Fatal("budget binding", quoted.Code)
+	}
+	if denied := request("POST", probe, string(raw), other); denied.Code != 403 {
+		t.Fatal("header mismatch", denied.Code)
+	}
+	if denied := request("POST", probe, strings.Replace(string(raw), project, other, 1), other); denied.Code != 404 {
+		t.Fatal("foreign media", denied.Code)
+	}
+	if events() != beforeResolve {
+		t.Fatal("quote recorded a read")
+	}
 	w := request("POST", "/v2/artifacts/media/resolve", string(raw), project)
 	if events() != beforeResolve+1 {
 		t.Fatal("normal media resolution lost its audit event")

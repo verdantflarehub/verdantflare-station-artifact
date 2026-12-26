@@ -27,6 +27,22 @@ func (m mediaScope) authorized(r *http.Request) bool {
 	return len(r.Header.Values("X-World-Draft-Id")) == 0 && oneHeader(r, "X-Project-Id") == m.ProjectID
 }
 
+func (s *Server) budgetMediaRef(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		mediaScope
+		ArtifactID string `json:"artifact_id"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	if !req.authorized(r) {
+		failure(w, r, artifact.ErrForbidden)
+		return
+	}
+	ref, err := s.service.QuoteMediaRef(r.Context(), principal(r), artifact.MediaScope(req.mediaScope), req.ArtifactID)
+	result(w, r, map[string]artifact.ContentRef{"content_ref": ref}, err)
+}
+
 // Only trusted adapters may exchange the public ID for the internal ContentRef.
 // Access to the project must be established by the caller before delegation.
 func (s *Server) resolveMedia(w http.ResponseWriter, r *http.Request) {

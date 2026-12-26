@@ -34,12 +34,25 @@ func (s *Service) QuoteScopedRead(ctx context.Context, p Principal, ref ContentR
 }
 
 func (s *Service) QuoteMedia(ctx context.Context, p Principal, scope MediaScope, id string) (int64, string, error) {
+	v, err := s.quoteScopedVersion(ctx, p, scope, id)
+	return v.Size, v.MIME, err
+}
+
+// QuoteMediaRef returns only the binding needed for revision authorization.
+func (s *Service) QuoteMediaRef(ctx context.Context, p Principal, scope MediaScope, id string) (ContentRef, error) {
+	v, err := s.quoteScopedVersion(ctx, p, scope, id)
+	if err != nil {
+		return ContentRef{}, err
+	}
+	return v.ContentRef, nil
+}
+
+func (s *Service) quoteScopedVersion(ctx context.Context, p Principal, scope MediaScope, id string) (Version, error) {
 	v, err := s.scopedVersion(ctx, p, scope, id)
 	if err != nil {
-		return 0, "", err
+		return Version{}, err
 	}
-	v, err = s.resolve(ctx, p, v.ContentRef, Access{})
-	return v.Size, v.MIME, err
+	return s.resolve(ctx, p, v.ContentRef, Access{})
 }
 
 // QuotePersonalAudio checks the private import without opening the WAV or
