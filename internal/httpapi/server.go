@@ -37,6 +37,7 @@ func New(service *artifact.Service, token string) (*Server, error) {
 	s.mux.HandleFunc("/mcp", s.mcp)
 	s.mux.HandleFunc("POST /v2/artifacts/media/resolve", s.resolveMedia)
 	s.mux.HandleFunc("GET /v2/artifacts/media/{mediaID}/content", s.projectMediaContent)
+	s.mux.HandleFunc("POST /v2/artifacts/media/budget", s.mediaBudget)
 	s.mux.HandleFunc("POST /v2/artifacts/media/lookup", s.mediaOperation)
 	s.mux.HandleFunc("POST /v2/artifacts/media/prepare", s.mediaOperation)
 	s.mux.HandleFunc("POST /v2/artifacts/uploads", s.prepare)

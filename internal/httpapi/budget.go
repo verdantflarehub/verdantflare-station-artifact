@@ -31,6 +31,9 @@ func budgetError(w http.ResponseWriter, r mcprpc.Request, code, field string) {
 	mcprpc.Result(w, r, map[string]any{"content": []map[string]string{{"type": "text", "text": string(b)}}, "structuredContent": v, "isError": true})
 }
 func (s *Server) quote(r *http.Request, name string, a map[string]any) (any, error) {
+	return s.quoteOperation(r, name, a, false)
+}
+func (s *Server) quoteOperation(r *http.Request, name string, a map[string]any, scopedRead bool) (any, error) {
 	ctx, p := r.Context(), principal(r)
 	if !p.Valid() {
 		return nil, artifact.ErrForbidden
@@ -87,7 +90,11 @@ func (s *Server) quote(r *http.Request, name string, a map[string]any) (any, err
 				return nil, artifact.ErrForbidden
 			}
 			var mime string
-			size, mime, err = s.service.QuoteVersion(ctx, p, in.Ref, in.Access, false)
+			if scopedRead {
+				size, mime, err = s.service.QuoteScopedRead(ctx, p, in.Ref, in.Access)
+			} else {
+				size, mime, err = s.service.QuoteVersion(ctx, p, in.Ref, in.Access, false)
+			}
 			if err == nil && mode == "text" && (size > maxMCPText || !textMIME(mime)) {
 				return nil, artifact.ErrInvalid
 			}
@@ -211,4 +218,45 @@ func (s *Server) quote(r *http.Request, name string, a map[string]any) (any, err
 		basis["mode"] = mode
 	}
 	return map[string]any{"tool": name, "estimated_at": time.Now().UTC().Format(time.RFC3339Nano), "basis": basis, "status": "free", "items": []any{}, "reason": nil, "points": nil}, nil
+}
+
+// Only fixed project media checks are available to business clients.
+// This endpoint never dispatches an MCP call or opens the original.
+func (s *Server) mediaBudget(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Tool      string         `json:"tool"`
+		Arguments map[string]any `json:"arguments"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	project := oneHeader(r, "X-Project-Id")
+	a := in.Arguments
+	if !artifact.ValidID(project) || oneHeader(r, "X-World-Draft-Id") != "" {
+		failure(w, r, artifact.ErrForbidden)
+		return
+	}
+	switch in.Tool {
+	case "artifact.lookup":
+		id, _ := a["artifact_id"].(string)
+		if len(a) != 2 || id == "" || a["project_id"] != project {
+			failure(w, r, artifact.ErrInvalid)
+			return
+		}
+	case "artifact.read":
+		access, _ := a["access"].(map[string]any)
+		if len(a) != 3 || a["content_ref"] == nil || a["mode"] != "metadata" || access["project_id"] != project {
+			failure(w, r, artifact.ErrInvalid)
+			return
+		}
+	default:
+		failure(w, r, artifact.ErrInvalid)
+		return
+	}
+	q, err := s.quoteOperation(r, in.Tool, a, true)
+	if err != nil {
+		failure(w, r, err)
+		return
+	}
+	output(w, http.StatusOK, q)
 }

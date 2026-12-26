@@ -131,6 +131,27 @@ func testMediaRoundTrip(t *testing.T, scopeKey, revisionKey, header string) {
 	}
 	beforeQuote := events()
 	lookup := obj{"tool": "artifact.lookup", "arguments": obj{scopeKey: project, "artifact_id": global}}
+	if scopeKey == "project_id" {
+		post := func(input obj, scope string, want int) {
+			t.Helper()
+			data, _ := json.Marshal(input)
+			w := request("POST", "/v2/artifacts/media/budget", string(data), scope)
+			if w.Code != want || w.Header().Get("X-Request-Id") == "" {
+				t.Fatal(w.Code, want)
+			}
+			if want == 200 {
+				var q obj
+				if json.Unmarshal(w.Body.Bytes(), &q) != nil || q["tool"] != "artifact.lookup" || q["status"] != "free" || q["basis"].(obj)["mime"] != "image/png" {
+					t.Fatal("invalid media quote")
+				}
+			}
+		}
+		post(lookup, project, 200)
+		post(lookup, id(), 400)
+		post(obj{"tool": "artifact.delete", "arguments": obj{}}, project, 400)
+		post(obj{"tool": "artifact.read", "arguments": obj{"mode": "download", "access": obj{"project_id": project}}}, project, 400)
+		post(obj{"tool": "artifact.lookup", "arguments": obj{"project_id": project, "artifact_id": global, "budget_limit": nil}}, project, 400)
+	}
 	for i := 0; i < 2; i++ {
 		quote := call("artifact.budget", lookup, project, false)
 		basis, _ := quote["basis"].(obj)
@@ -226,5 +247,33 @@ func testMediaRoundTrip(t *testing.T, scopeKey, revisionKey, header string) {
 	var version artifact.Version
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &version) != nil || !version.ContentRef.Valid() || version.MediaID() != global {
 		t.Fatal(w.Code, w.Body)
+	}
+	if scopeKey == "project_id" {
+		before := events()
+		for _, tc := range []struct {
+			scope  string
+			status int
+		}{{project, 200}, {id(), 404}} {
+			a := obj{"content_ref": version.ContentRef, "mode": "metadata", "access": obj{"project_id": tc.scope, "project_revision_id": id()}}
+			body, _ := json.Marshal(obj{"tool": "artifact.read", "arguments": a})
+			resp := request("POST", "/v2/artifacts/media/budget", string(body), tc.scope)
+			if resp.Code != tc.status {
+				t.Fatalf("read quote status %d want %d", resp.Code, tc.status)
+			}
+			if tc.status == 200 {
+				var q struct {
+					Basis struct {
+						Size int64 `json:"size_bytes"`
+						Mode string
+					}
+				}
+				if json.Unmarshal(resp.Body.Bytes(), &q) != nil || q.Basis.Size != version.Size || q.Basis.Mode != "metadata" {
+					t.Fatal("invalid read quote")
+				}
+			}
+		}
+		if events() != before {
+			t.Fatal("metadata quote wrote audit record")
+		}
 	}
 }

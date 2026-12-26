@@ -19,6 +19,20 @@ func (s *Service) QuoteVersion(ctx context.Context, p Principal, ref ContentRef,
 	}
 	return v.Size, v.MIME, nil
 }
+
+// QuoteScopedRead enforces the same project binding as a delegated read
+// without calling Get, which would record an actual read.
+func (s *Service) QuoteScopedRead(ctx context.Context, p Principal, ref ContentRef, access Access) (int64, string, error) {
+	v, err := s.resolve(ctx, p, ref, access)
+	if err != nil {
+		return 0, "", err
+	}
+	if err = checkMediaAccess(ctx, s.db, v, MediaScope{ProjectID: access.ProjectID}, p); err != nil {
+		return 0, "", err
+	}
+	return v.Size, v.MIME, nil
+}
+
 func (s *Service) QuoteMedia(ctx context.Context, p Principal, scope MediaScope, id string) (int64, string, error) {
 	v, err := s.scopedVersion(ctx, p, scope, id)
 	if err != nil {
