@@ -163,7 +163,10 @@ type PrepareRequest struct {
 }
 
 func (r PrepareRequest) Valid(max int64) bool {
-	if !ValidID(r.WriteID) || (r.ArtifactID != "" && !ValidID(r.ArtifactID)) || !r.Source.Valid() || !hashPattern.MatchString(r.SHA256) || r.Size < 0 || r.Size > max || len(r.MIME) > 256 {
+	return ValidID(r.WriteID) && r.validPayload(max, false)
+}
+func (r PrepareRequest) validPayload(max int64, text bool) bool {
+	if (r.ArtifactID != "" && !ValidID(r.ArtifactID)) || !r.Source.Valid() || (!text && !hashPattern.MatchString(r.SHA256)) || r.Size < 0 || r.Size > max || len(r.MIME) > 256 {
 		return false
 	}
 	mt, _, err := mime.ParseMediaType(r.MIME)

@@ -1,0 +1,62 @@
+package artifact
+
+import "context"
+
+// QuoteVersion never opens a blob or inserts a version.read audit record.
+func (s *Service) QuoteVersion(ctx context.Context, p Principal, ref ContentRef, access Access, deleting bool) (int64, string, error) {
+	v, err := s.resolve(ctx, p, ref, access)
+	if err != nil {
+		return 0, "", err
+	}
+	if deleting {
+		var protected bool
+		if err = s.db.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM station.artifact_generation_originals WHERE version_id=$1)", v.VersionID).Scan(&protected); err != nil {
+			return 0, "", err
+		}
+		if protected {
+			return 0, "", ErrRetained
+		}
+	}
+	return v.Size, v.MIME, nil
+}
+func (s *Service) QuoteMedia(ctx context.Context, p Principal, scope MediaScope, id string) (int64, error) {
+	v, err := s.scopedVersion(ctx, p, scope, id)
+	if err != nil {
+		return 0, err
+	}
+	v, err = s.resolve(ctx, p, v.ContentRef, Access{})
+	return v.Size, err
+}
+func (s *Service) QuoteUpload(ctx context.Context, p Principal, scope MediaScope, id string) (int64, error) {
+	u, err := s.Upload(ctx, p, id)
+	if err != nil {
+		return 0, err
+	}
+	if scope != (MediaScope{}) {
+		if !scope.Valid() || !scopedMediaImport(u.Source, u.MIME) || scopeOf(u.Source) != scope {
+			return 0, ErrForbidden
+		}
+		ok, err := registeredImport(ctx, s.db, u.VersionID, false)
+		if err != nil {
+			return 0, err
+		}
+		if !ok {
+			return 0, ErrForbidden
+		}
+	} else if u.Source.Kind != "user_edit" && u.Source.Kind != "user_import" {
+		return 0, ErrForbidden
+	}
+	return u.Size, nil
+}
+func (s *Service) CheckQuoteWrite(ctx context.Context, r PrepareRequest, scoped, text bool) error {
+	if clientDraftDenied(ctx, r.Source, r.MIME) {
+		return ErrForbidden
+	}
+	if (r.WriteID != "" && !ValidID(r.WriteID)) || !r.validPayload(s.maxSize, text) || scoped && (!media(r.MIME) || r.Size <= 0 || r.Source.Kind != "user_import" || r.ArtifactID != "") {
+		return ErrInvalid
+	}
+	return nil
+}
+func (s *Service) ValidQuoteLookup(sha string, size int64) bool {
+	return hashPattern.MatchString(sha) && size > 0 && size <= s.maxSize
+}

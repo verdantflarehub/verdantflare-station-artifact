@@ -63,13 +63,35 @@ func (s *Server) mcp(w http.ResponseWriter, r *http.Request) {
 		}
 		mcprpc.Result(w, request, map[string]any{"tools": MCPTools()})
 	case "tools/call":
-		name, _, args, err := request.Call()
+		name, fields, args, err := request.Call()
 		if err != nil {
 			mcprpc.Error(w, request, 400, -32602, "Invalid tool parameters")
 			return
 		}
+		if field := controlField(fields); field != "" {
+			budgetError(w, request, "unsupported_parameter", field)
+			return
+		}
 		var value any
 		switch name {
+		case "artifact.budget":
+			target, _ := fields["tool"].(string)
+			nested, _ := fields["arguments"].(map[string]any)
+			if target == "" || nested == nil || len(fields) != 2 {
+				budgetError(w, request, "invalid_argument", "tool/arguments")
+				return
+			}
+			if field := controlField(nested); field != "" {
+				budgetError(w, request, "unsupported_parameter", "arguments."+field)
+				return
+			}
+			switch target {
+			case "artifact.write", "artifact.read", "artifact.delete", "artifact.import", "artifact.lookup":
+			default:
+				budgetError(w, request, "tool_not_found", "tool")
+				return
+			}
+			value, err = s.quote(r, target, nested)
 		case "artifact.import":
 			value, err = s.importMCP(r.Context(), principal(r), oneHeader(r, "X-Project-Id"), args)
 		case "artifact.lookup":

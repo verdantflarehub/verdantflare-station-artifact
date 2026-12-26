@@ -1175,5 +1175,32 @@
         }
       ]
     }
+  },
+  {
+    "name": "artifact.budget",
+    "description": "Estimate an Artifact operation from authorized metadata without transferring content.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "tool",
+        "arguments"
+      ],
+      "properties": {
+        "tool": {
+          "type": "string",
+          "enum": [
+            "artifact.write",
+            "artifact.read",
+            "artifact.delete",
+            "artifact.import",
+            "artifact.lookup"
+          ]
+        },
+        "arguments": {
+          "type": "object"
+        }
+      }
+    }
   }
 ]

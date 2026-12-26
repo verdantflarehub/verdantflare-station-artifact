@@ -116,6 +116,13 @@ func (s *Service) ResolveMedia(ctx context.Context, p Principal, project, id str
 	return s.ResolveScopedMedia(ctx, p, MediaScope{ProjectID: project}, id)
 }
 func (s *Service) ResolveScopedMedia(ctx context.Context, p Principal, scope MediaScope, id string) (Version, error) {
+	v, err := s.scopedVersion(ctx, p, scope, id)
+	if err != nil {
+		return Version{}, err
+	}
+	return s.Get(ctx, p, v.ContentRef, Access{})
+}
+func (s *Service) scopedVersion(ctx context.Context, p Principal, scope MediaScope, id string) (Version, error) {
 	version, ok := strings.CutPrefix(id, "vfa1_")
 	if !p.Valid() || !scope.Valid() || !ok || !ValidID(version) {
 		return Version{}, ErrInvalid
@@ -127,7 +134,7 @@ func (s *Service) ResolveScopedMedia(ctx context.Context, p Principal, scope Med
 	if err = checkMediaAccess(ctx, s.db, v, scope, p); err != nil {
 		return Version{}, err
 	}
-	return s.Get(ctx, p, v.ContentRef, Access{})
+	return v, nil
 }
 
 type MediaResult struct {
