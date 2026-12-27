@@ -96,18 +96,30 @@ func TestBudgetMetadataOnly(t *testing.T) {
 	}
 }
 func TestBudgetControlRejection(t *testing.T) {
-	for _, name := range []string{"artifact.write", "artifact.budget"} {
-		args := map[string]any{"budget_limit": nil}
-		if name == "artifact.budget" {
-			args = map[string]any{"tool": "artifact.delete", "arguments": args}
-		}
-		b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": name, "arguments": args}})
-		r := httptest.NewRequest("POST", "/mcp", strings.NewReader(string(b)))
-		r.Header.Set("Content-Type", "application/json")
-		w := httptest.NewRecorder()
-		(&Server{}).mcp(w, r)
-		if !strings.Contains(w.Body.String(), "unsupported_parameter") {
-			t.Fatal(w.Body.String())
+	for _, key := range []string{"budget_limit", "approved", "approval", "approval_id", "budget_approved", "budgetApproved"} {
+		for _, tc := range []struct {
+			name, field string
+			args        map[string]any
+		}{
+			{"artifact.write", key, map[string]any{key: nil}},
+			{"artifact.budget", key, map[string]any{"tool": "artifact.delete", "arguments": map[string]any{}, key: false}},
+			{"artifact.budget", "arguments." + key, map[string]any{"tool": "artifact.delete", "arguments": map[string]any{key: nil}}},
+		} {
+			name, args := tc.name, tc.args
+			b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": name, "arguments": args}})
+			r := httptest.NewRequest("POST", "/mcp", strings.NewReader(string(b)))
+			r.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			(&Server{}).mcp(w, r)
+			var resp struct {
+				Result struct {
+					IsError           bool
+					StructuredContent struct{ Code, Field string }
+				}
+			}
+			if json.Unmarshal(w.Body.Bytes(), &resp) != nil || !resp.Result.IsError || resp.Result.StructuredContent.Code != "unsupported_parameter" || resp.Result.StructuredContent.Field != tc.field {
+				t.Fatalf("%s %s: %s", name, tc.field, w.Body.String())
+			}
 		}
 	}
 }

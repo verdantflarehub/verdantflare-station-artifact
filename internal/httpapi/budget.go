@@ -16,7 +16,8 @@ import (
 func controlField(a map[string]any) string {
 	for k := range a {
 		switch strings.ToLower(strings.ReplaceAll(k, "_", "")) {
-		case "budget", "budgetlimit", "budgetunit", "budgetpercall", "totalbudget", "priceceiling", "costlimit", "maxcost", "maxprice", "points", "platformpoints", "quoteid":
+		case "budget", "budgetlimit", "budgetunit", "budgetpercall", "totalbudget", "priceceiling", "costlimit", "maxcost", "maxprice", "points", "platformpoints", "quoteid",
+			"approval", "approved", "approvalid", "budgetapproved":
 			return k
 		}
 	}
