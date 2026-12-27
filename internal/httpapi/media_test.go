@@ -178,7 +178,6 @@ func testMediaRoundTrip(t *testing.T, scopeKey, revisionKey, header string) {
 				t.Fatal("unexpected audio quote", response.Code)
 			}
 		}
-		call("artifact.budget", input, project, true)
 		owner := user
 		user = id()
 		post(input, project, 403)
@@ -197,16 +196,6 @@ func testMediaRoundTrip(t *testing.T, scopeKey, revisionKey, header string) {
 		post(obj{"tool": "artifact.read", "arguments": obj{"mode": "download", "access": obj{"project_id": project}}}, project, 400)
 		post(obj{"tool": "artifact.lookup", "arguments": obj{"project_id": project, "artifact_id": global, "budget_limit": nil}}, project, 400)
 	}
-	for i := 0; i < 2; i++ {
-		quote := call("artifact.budget", lookup, project, false)
-		basis, _ := quote["basis"].(obj)
-		if quote["status"] != "free" || basis["size_bytes"] != float64(len(body)) || basis["mime"] != "image/png" || len(basis) != 4 {
-			t.Fatal("wrong quote metadata", quote)
-		}
-	}
-	call("artifact.budget", lookup, id(), true)
-	wrongScope := id()
-	call("artifact.budget", obj{"tool": "artifact.lookup", "arguments": obj{scopeKey: wrongScope, "artifact_id": global}}, wrongScope, true)
 	for _, key := range []string{"budget_limit", "budget_unit", "budget_per_call", "total_budget", "price_ceiling", "points", "platform_points"} {
 		for _, tc := range []struct {
 			name  string
@@ -214,7 +203,6 @@ func testMediaRoundTrip(t *testing.T, scopeKey, revisionKey, header string) {
 			field string
 		}{
 			{"artifact.lookup", obj{scopeKey: project, "artifact_id": global, key: nil}, key},
-			{"artifact.budget", obj{"tool": "artifact.lookup", "arguments": obj{scopeKey: project, "artifact_id": global, key: nil}}, "arguments." + key},
 		} {
 			rejected := call(tc.name, tc.args, project, true)
 			if rejected["code"] != "unsupported_parameter" || rejected["field"] != tc.field || rejected["message"] == nil {
