@@ -1,6 +1,47 @@
 package artifact
 
-import "context"
+import (
+	"context"
+	"strings"
+)
+
+// QuotePhotoCraftRead receives the exact ContentRef preflighted by Project.
+// An original, personally imported project file may predate the media API.
+// A media request or claim (including a revoked one) must retain its checks.
+func (s *Service) QuotePhotoCraftRead(ctx context.Context, p Principal, ref ContentRef, access Access) (int64, error) {
+	if !ValidID(access.ProjectID) || !ValidID(access.RevisionID) {
+		return 0, ErrForbidden
+	}
+	v, err := s.resolve(ctx, p, ref, access)
+	if err != nil {
+		return 0, err
+	}
+	scope := MediaScope{ProjectID: access.ProjectID}
+	if scopeOf(v.Source) != scope || !strings.HasPrefix(v.MIME, "image/") || v.Size <= 0 {
+		return 0, ErrNotFound
+	}
+	if v.Source.Kind == "user_import" && v.CreatedBy == p.SubjectID {
+		var ordinary bool
+		err = s.db.QueryRow(ctx, `SELECT EXISTS (
+   SELECT 1 FROM station.artifact_uploads u
+   WHERE u.organization_id=$1 AND u.created_by=$2 AND u.version_id=$3
+   AND NOT EXISTS (SELECT 1 FROM station.artifact_media_requests m
+    WHERE m.organization_id=u.organization_id AND m.created_by=u.created_by
+     AND (m.write_id=u.write_id OR m.version_id=u.version_id))
+   AND NOT EXISTS (SELECT 1 FROM station.artifact_media_claims c WHERE c.upload_id=u.upload_id)
+  )`, p.OrganizationID, p.SubjectID, v.VersionID).Scan(&ordinary)
+		if err != nil {
+			return 0, err
+		}
+		if ordinary {
+			return v.Size, nil
+		}
+	}
+	if err = checkMediaAccess(ctx, s.db, v, scope, p); err != nil {
+		return 0, err
+	}
+	return v.Size, nil
+}
 
 // QuoteScopedRead enforces the same project binding as a delegated read
 // without calling Get, which would record an actual read.

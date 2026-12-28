@@ -113,7 +113,11 @@ func (s *Server) readMediaBudget(w http.ResponseWriter, r *http.Request, scoped 
 			failure(w, r, artifact.ErrInvalid)
 			return
 		}
-		size, _, err = s.service.QuoteScopedRead(ctx, p, read.Ref, read.Access)
+		if scoped {
+			size, err = s.service.QuotePhotoCraftRead(ctx, p, read.Ref, read.Access)
+		} else {
+			size, _, err = s.service.QuoteScopedRead(ctx, p, read.Ref, read.Access)
+		}
 	}
 	if err != nil {
 		failure(w, r, err)
