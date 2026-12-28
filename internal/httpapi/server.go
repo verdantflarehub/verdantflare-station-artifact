@@ -79,6 +79,15 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		failure(w, r, artifact.ErrForbidden)
 		return
 	}
+	if !primaryOK && r.URL.Path == "/v2/artifacts/media/budget" {
+		if len(r.Header.Values("X-Studio-Client")) != 0 || r.URL.RawPath != "" || r.URL.RawQuery != "" || r.URL.ForceQuery {
+			failure(w, r, artifact.ErrForbidden)
+			return
+		}
+		w.Header().Set("X-Request-Id", p.RequestID)
+		s.readMediaBudget(w, r, true)
+		return
+	}
 	if oneHeader(r, "X-Studio-Client") == "1" {
 		r = r.WithContext(artifact.WithStudioClient(r.Context(), oneHeader(r, "X-World-Draft-Id")))
 	}

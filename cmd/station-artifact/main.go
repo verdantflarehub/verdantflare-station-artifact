@@ -97,6 +97,11 @@ func run(ctx context.Context, args []string) error {
 	} else if wmCaller != nil {
 		callers = append(callers, *wmCaller)
 	}
+	if caller, e := httpapi.ParsePhotoCraftSpecCallerFromEnv(os.Getenv, token, time.Now().UTC()); e != nil {
+		return e
+	} else if caller != nil {
+		callers = append(callers, *caller)
+	}
 	if err := handler.WithScopedCallers(token, callers); err != nil {
 		return err
 	}
@@ -183,7 +188,7 @@ func run(ctx context.Context, args []string) error {
 		u.Path = "/health"
 		version := os.Getenv("ARTIFACT_SERVICE_VERSION")
 		if version == "" {
-			version = "0.3.7"
+			version = "0.3.8"
 		}
 		reg := registry.ServiceRegistration{Domain: "artifact", Endpoint: address, HealthEndpoint: u.String(), Version: version, Tools: []registry.ToolDefinition{}}
 		for _, tool := range httpapi.MCPTools() {

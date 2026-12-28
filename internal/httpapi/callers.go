@@ -38,6 +38,11 @@ func ParseWorldMCPCallerFromEnv(getenv func(string) string, primaryServiceToken 
 	return parseCaller(getenv, primaryServiceToken, now, "world-mcp", "ARTIFACT_WORLD_MCP_")
 }
 
+// ParsePhotoCraftSpecCallerFromEnv creates a dedicated metadata-only identity.
+func ParsePhotoCraftSpecCallerFromEnv(getenv func(string) string, primary string, now time.Time) (*ScopedCaller, error) {
+	return parseCaller(getenv, primary, now, "photocraft-spec", "ARTIFACT_PHOTOCRAFT_SPEC_")
+}
+
 func parseCaller(getenv func(string) string, primaryServiceToken string, now time.Time, name, prefix string) (*ScopedCaller, error) {
 	primaryHex := strings.ToLower(strings.TrimSpace(getenv(prefix + "TOKEN_SHA256")))
 	prevHex := strings.ToLower(strings.TrimSpace(getenv(prefix + "PREVIOUS_TOKEN_SHA256")))
@@ -135,6 +140,9 @@ func (s *Server) authorizeScopedCaller(authHeader, method, path string, now time
 			if subtle.ConstantTimeCompare(sum[:], tok.digest[:]) == 1 {
 				if tok.expiresAt != nil && !now.Before(*tok.expiresAt) {
 					return false
+				}
+				if c.name == "photocraft-spec" {
+					return method == http.MethodPost && path == "/v2/artifacts/media/budget"
 				}
 				if strings.HasPrefix(path, photoBase) {
 					role := photoRoute(method, path)

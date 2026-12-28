@@ -34,6 +34,10 @@ func budgetError(w http.ResponseWriter, r mcprpc.Request, code, field string) {
 // Only fixed project media checks are available to business clients.
 // This endpoint never dispatches an MCP call or opens the original.
 func (s *Server) mediaBudget(w http.ResponseWriter, r *http.Request) {
+	s.readMediaBudget(w, r, false)
+}
+
+func (s *Server) readMediaBudget(w http.ResponseWriter, r *http.Request, scoped bool) {
 	var in struct {
 		Tool      string         `json:"tool"`
 		Arguments map[string]any `json:"arguments"`
@@ -43,6 +47,14 @@ func (s *Server) mediaBudget(w http.ResponseWriter, r *http.Request) {
 	}
 	project := oneHeader(r, "X-Project-Id")
 	a := in.Arguments
+	if scoped {
+		access, _ := a["access"].(map[string]any)
+		rev, _ := access["project_revision_id"].(string)
+		if in.Tool != "artifact.read" || len(access) != 2 || !artifact.ValidID(rev) || len(r.Header.Values("Content-Encoding")) != 0 {
+			failure(w, r, artifact.ErrForbidden)
+			return
+		}
+	}
 	if !artifact.ValidID(project) || len(r.Header.Values("X-World-Draft-Id")) != 0 {
 		failure(w, r, artifact.ErrForbidden)
 		return
