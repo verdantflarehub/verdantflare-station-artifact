@@ -97,6 +97,7 @@ func (s *Server) readMediaBudget(w http.ResponseWriter, r *http.Request, scoped 
 		return
 	}
 	var size int64
+	var dimensions artifact.ImageDimensions
 	var mime string
 	var err error
 	switch in.Tool {
@@ -114,7 +115,7 @@ func (s *Server) readMediaBudget(w http.ResponseWriter, r *http.Request, scoped 
 			return
 		}
 		if scoped {
-			size, err = s.service.QuotePhotoCraftRead(ctx, p, read.Ref, read.Access)
+			size, dimensions, err = s.service.QuotePhotoCraftRead(ctx, p, read.Ref, read.Access)
 		} else {
 			size, _, err = s.service.QuoteScopedRead(ctx, p, read.Ref, read.Access)
 		}
@@ -124,6 +125,9 @@ func (s *Server) readMediaBudget(w http.ResponseWriter, r *http.Request, scoped 
 		return
 	}
 	basis := map[string]any{"count": 1, "operation": strings.TrimPrefix(in.Tool, "artifact."), "size_bytes": size}
+	if scoped && dimensions.Width > 0 && dimensions.Height > 0 {
+		basis["width"], basis["height"] = dimensions.Width, dimensions.Height
+	}
 	if mime != "" {
 		basis["mime"] = mime
 	}

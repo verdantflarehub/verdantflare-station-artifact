@@ -268,6 +268,10 @@ func (s *Service) Put(ctx context.Context, p Principal, id string, r io.Reader) 
 		}
 		return u, tx.Commit(ctx)
 	}
+	var header imageHeader
+	if r != nil && dimensionCandidate(u) {
+		r = io.TeeReader(r, &header)
+	}
 	_, err = s.blobs.Put(ctx, obj, r)
 	if errors.Is(err, storage.ErrMismatch) || errors.Is(err, storage.ErrInvalid) {
 		return Upload{}, ErrInvalid
@@ -277,6 +281,11 @@ func (s *Service) Put(ctx context.Context, p Principal, id string, r io.Reader) 
 	}
 	if err != nil {
 		return Upload{}, err
+	}
+	if len(header) > 0 {
+		if err = header.stage(ctx, tx, u); err != nil {
+			return Upload{}, err
+		}
 	}
 	return u, tx.Commit(ctx)
 }
@@ -298,6 +307,12 @@ func (s *Service) Commit(ctx context.Context, p Principal, id string) (Version, 
 		return Version{}, err
 	}
 	defer rollback(tx)
+	// A concurrent PUT may have finished writing bytes but still be staging the header.
+	if dimensionCandidate(u) {
+		if err = lockKey(ctx, tx, "object:"+u.ObjectID); err != nil {
+			return Version{}, err
+		}
+	}
 	u, err = scanUpload(tx.QueryRow(ctx, "SELECT "+uploadColumns+" FROM station.artifact_uploads WHERE organization_id=$1 AND created_by=$2 AND upload_id=$3 FOR UPDATE", p.OrganizationID, p.SubjectID, id))
 	if err != nil {
 		return Version{}, err
@@ -339,6 +354,14 @@ func (s *Service) Commit(ctx context.Context, p Principal, id string) (Version, 
 	_, err = tx.Exec(ctx, "INSERT INTO station.artifact_objects(object_id,organization_id,storage_key,sha256,size) VALUES($1,$2,$3,$4,$5)", u.ObjectID, p.OrganizationID, "objects/"+u.ObjectID, u.SHA256, u.Size)
 	if err != nil {
 		return Version{}, err
+	}
+	if dimensionCandidate(u) {
+		_, err = tx.Exec(ctx, `UPDATE station.artifact_image_dimensions SET object_id=$1
+        WHERE upload_id=$2 AND organization_id=$3 AND sha256=$4 AND object_id IS NULL`,
+			u.ObjectID, u.UploadID, u.OrganizationID, u.SHA256)
+		if err != nil {
+			return Version{}, err
+		}
 	}
 	source, _ := json.Marshal(u.Source)
 	_, err = tx.Exec(ctx, `INSERT INTO station.artifact_versions(version_id,artifact_id,organization_id,version_no,object_id,source,sha256,size,mime,created_by)

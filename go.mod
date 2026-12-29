@@ -6,6 +6,7 @@ require (
 	github.com/google/uuid v1.6.0
 	github.com/jackc/pgx/v5 v5.7.6
 	go.etcd.io/etcd/client/v3 v3.7.2
+	golang.org/x/image v0.45.0
 )
 
 require (

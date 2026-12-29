@@ -8,17 +8,17 @@ import (
 // QuotePhotoCraftRead receives the exact ContentRef preflighted by Project.
 // An original, personally imported project file may predate the media API.
 // A media request or claim (including a revoked one) must retain its checks.
-func (s *Service) QuotePhotoCraftRead(ctx context.Context, p Principal, ref ContentRef, access Access) (int64, error) {
+func (s *Service) QuotePhotoCraftRead(ctx context.Context, p Principal, ref ContentRef, access Access) (int64, ImageDimensions, error) {
 	if !ValidID(access.ProjectID) || !ValidID(access.RevisionID) {
-		return 0, ErrForbidden
+		return 0, ImageDimensions{}, ErrForbidden
 	}
 	v, err := s.resolve(ctx, p, ref, access)
 	if err != nil {
-		return 0, err
+		return 0, ImageDimensions{}, err
 	}
 	scope := MediaScope{ProjectID: access.ProjectID}
 	if scopeOf(v.Source) != scope || !strings.HasPrefix(v.MIME, "image/") || v.Size <= 0 {
-		return 0, ErrNotFound
+		return 0, ImageDimensions{}, ErrNotFound
 	}
 	if v.Source.Kind == "user_import" && v.CreatedBy == p.SubjectID {
 		var ordinary bool
@@ -31,16 +31,16 @@ func (s *Service) QuotePhotoCraftRead(ctx context.Context, p Principal, ref Cont
    AND NOT EXISTS (SELECT 1 FROM station.artifact_media_claims c WHERE c.upload_id=u.upload_id)
   )`, p.OrganizationID, p.SubjectID, v.VersionID).Scan(&ordinary)
 		if err != nil {
-			return 0, err
+			return 0, ImageDimensions{}, err
 		}
 		if ordinary {
-			return v.Size, nil
+			return s.imageDimensions(ctx, v)
 		}
 	}
 	if err = checkMediaAccess(ctx, s.db, v, scope, p); err != nil {
-		return 0, err
+		return 0, ImageDimensions{}, err
 	}
-	return v.Size, nil
+	return s.imageDimensions(ctx, v)
 }
 
 // QuoteScopedRead enforces the same project binding as a delegated read
